@@ -481,6 +481,91 @@ describe('AssistantService', () => {
     expect(response.result.executions[0]?.status).toBe('executed');
   });
 
+  it('stores verification and used tools metadata on assistant replies', async () => {
+    const service = AssistantService.createForTests({
+      providerReply: {
+        reply: 'Here is the matching order.',
+        actions: [
+          {
+            id: 'a1',
+            tool: 'search_orders',
+            arguments: { search: '24580' },
+            dependsOn: [],
+          },
+        ],
+      },
+    });
+
+    const conversation = await service.createConversation({
+      tenantId: '66f100000000000000000001',
+      userId: '66f1000000000000000000aa',
+      roles: ['staff'],
+      title: 'Read execution metadata',
+    });
+
+    await service.postMessage(principal(['staff']), {
+      conversationId: conversation.id,
+      content: 'Find order 24580',
+    });
+    const hydrated = await service.getConversation(principal(['staff']), conversation.id);
+    const assistantReply = [...hydrated.messages]
+      .reverse()
+      .find((message) => message.role === 'assistant');
+
+    expect(assistantReply?.metadata).toMatchObject({
+      verification: {
+        status: expect.any(String),
+      },
+      toolsUsed: [
+        {
+          actionId: 'a1',
+          tool: 'search_orders',
+          status: 'executed',
+        },
+      ],
+    });
+  });
+
+  it('uses approved answers for repeated corrected questions before model planning', async () => {
+    const service = AssistantService.createForTests({
+      approvedAnswer: {
+        question: 'كم سعر الخدمة؟',
+        answer: 'السعر الصحيح من الكتالوج هو 450 جنيه.',
+      },
+      providerReply: {
+        reply: 'This should not be used',
+        actions: [
+          {
+            id: 'a1',
+            tool: 'search_orders',
+            arguments: { search: 'never' },
+            dependsOn: [],
+          },
+        ],
+      },
+    });
+
+    const conversation = await service.createConversation({
+      tenantId: '66f100000000000000000001',
+      userId: '66f1000000000000000000aa',
+      roles: ['staff'],
+      title: 'Approved answer flow',
+    });
+
+    const response = await service.postMessage(principal(['staff']), {
+      conversationId: conversation.id,
+      content: 'كم سعر الخدمة؟',
+    });
+
+    expect(response.result.type).toBe('text');
+    if (response.result.type !== 'text') {
+      throw new Error('Expected text result');
+    }
+    expect(response.result.text).toContain('السعر الصحيح');
+    expect(response.result.plannedActions).toBe(0);
+    expect(response.result.executions).toHaveLength(0);
+  });
+
   it('executes confirmed write actions and blocks replay', async () => {
     const service = AssistantService.createForTests({
       providerReply: {

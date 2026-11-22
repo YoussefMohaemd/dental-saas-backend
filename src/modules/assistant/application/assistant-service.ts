@@ -17,6 +17,7 @@ import {
 } from './assistant-action-executor';
 import {
   type AssistantAuditRepository,
+  type ApprovedAnswerRepository,
   type AssistantConversationRepository,
   type AssistantPendingActionRepository,
 } from './assistant-repositories';
@@ -77,6 +78,7 @@ interface AssistantServiceDependencies {
   options: AssistantOptions;
   createToolsEnabled: boolean;
   llmLogService?: AssistantLlmLogService;
+  approvedAnswerRepository?: ApprovedAnswerRepository;
 }
 
 export interface AssistantConversationView {
@@ -138,6 +140,7 @@ export class AssistantService {
   public static createForTests(params?: {
     providerReply?: AssistantLlmCompletionResult;
     createToolsEnabled?: boolean;
+    approvedAnswer?: { question: string; answer: string } | undefined;
   }): AssistantService {
     const provider = params?.providerReply
       ? new DeterministicTestProvider(params.providerReply)
@@ -155,6 +158,30 @@ export class AssistantService {
       patientService: new NoopPatientsServiceForTests() as unknown as PatientService,
       doctorService: new NoopDoctorsServiceForTests() as unknown as DoctorService,
       clinicService: new NoopClinicsServiceForTests() as unknown as ClinicService,
+      ...(params?.approvedAnswer
+        ? {
+            approvedAnswerRepository: {
+              upsert: async () => undefined,
+              findByNormalizedQuestion: async (input: {
+                tenantId: string;
+                normalizedQuestion: string;
+              }) =>
+                input.normalizedQuestion === normalizeQuestion(params.approvedAnswer!.question)
+                  ? {
+                      answerId: 'approved-1',
+                      tenantId: input.tenantId,
+                      normalizedQuestion: input.normalizedQuestion,
+                      question: params.approvedAnswer!.question,
+                      answer: params.approvedAnswer!.answer,
+                      createdByUserId: '66f1000000000000000000aa',
+                      createdAt: new Date(),
+                      updatedAt: new Date(),
+                    }
+                  : null,
+              listByTenant: async () => ({ items: [], total: 0 }),
+            },
+          }
+        : {}),
       options: {
         maxActionsPerMessage: 8,
         maxPlanningRounds: 4,
@@ -171,6 +198,7 @@ export class AssistantService {
     pendingActionRepository: AssistantPendingActionRepository;
     auditRepository: AssistantAuditRepository;
     llmLogService?: AssistantLlmLogService;
+    approvedAnswerRepository?: ApprovedAnswerRepository;
     ordersService: OrdersService;
     patientService: PatientService;
     doctorService: DoctorService;
@@ -214,6 +242,9 @@ export class AssistantService {
       options: params.options,
       createToolsEnabled,
       ...(params.llmLogService ? { llmLogService: params.llmLogService } : {}),
+      ...(params.approvedAnswerRepository
+        ? { approvedAnswerRepository: params.approvedAnswerRepository }
+        : {}),
     });
   }
 
@@ -383,6 +414,54 @@ export class AssistantService {
       status: 'success',
     });
 
+    const approvedAnswer = await this.lookupApprovedAnswer(principal.tenantId, content);
+    if (approvedAnswer) {
+      const verification = verifyReply({
+        replyText: approvedAnswer.answer,
+        executions: [],
+      });
+      const assistantMessage = await this.dependencies.conversationService.appendMessage({
+        conversationId: input.conversationId,
+        tenantId: principal.tenantId,
+        userId: principal.userId,
+        role: 'assistant',
+        text: approvedAnswer.answer,
+        resultType: 'text',
+        metadata: {
+          source: 'approved_answer',
+          approvedAnswerId: approvedAnswer.answerId,
+          verification,
+          actions: [],
+          toolsUsed: [],
+        },
+      });
+      await this.dependencies.auditService.recordEvent({
+        tenantId: principal.tenantId,
+        userId: principal.userId,
+        conversationId: input.conversationId,
+        messageId: assistantMessage.id,
+        eventType: 'assistant.message.responded',
+        status: 'success',
+        details: {
+          plannedActions: 0,
+          confirmationRequired: false,
+          source: 'approved_answer',
+        },
+      });
+
+      return {
+        conversationId: input.conversationId,
+        messageId: assistantMessage.id,
+        result: {
+          type: 'text',
+          text: approvedAnswer.answer,
+          plannedActions: 0,
+          executions: [],
+          verification,
+        },
+      };
+    }
+
     const effectiveCapabilities = new Set(resolveRoleCapabilities(principal.roles));
     const llmStartedAt = Date.now();
     let llmCompletion: AssistantLlmCompletionResult;
@@ -538,6 +617,12 @@ export class AssistantService {
           tool: action.tool,
           dependsOn: action.dependsOn,
         })),
+        verification,
+        toolsUsed: executions.map((execution) => ({
+          actionId: execution.actionId,
+          tool: execution.tool,
+          status: execution.status,
+        })),
       },
     });
     await this.dependencies.conversationService.markConversationStatus({
@@ -650,6 +735,25 @@ export class AssistantService {
       }
       throw error;
     }
+  }
+
+  private async lookupApprovedAnswer(
+    tenantId: string,
+    userQuestion: string,
+  ): Promise<{ answerId: string; answer: string } | null> {
+    const repository = this.dependencies.approvedAnswerRepository;
+    if (!repository) {
+      return null;
+    }
+    const normalizedQuestion = normalizeQuestion(userQuestion);
+    if (!normalizedQuestion) {
+      return null;
+    }
+    const match = await repository.findByNormalizedQuestion({ tenantId, normalizedQuestion });
+    if (!match) {
+      return null;
+    }
+    return { answerId: match.answerId, answer: match.answer };
   }
 
   private async completePlanWithFallback(
@@ -1197,6 +1301,15 @@ function shouldRetryWithoutHistory(error: unknown): boolean {
       error.statusCode === 429 ||
       error.statusCode === 502)
   );
+}
+
+function normalizeQuestion(value: string): string | null {
+  const raw = value.trim();
+  if (!raw) {
+    return null;
+  }
+
+  return normalizeArabic(raw).toLowerCase().replace(/\s+/g, ' ');
 }
 
 export function isRateLimitError(error: unknown): boolean {

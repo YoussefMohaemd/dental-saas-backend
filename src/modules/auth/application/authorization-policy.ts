@@ -34,6 +34,8 @@ export const DENTAL_CAPABILITIES = [
   'users.manage',
   'auth.sessions.revoke',
   'assistant.audit.read',
+  'assistant.conversations.review',
+  'assistant.catalog.manage',
   'forms.read',
   'grid.read',
 ] as const;

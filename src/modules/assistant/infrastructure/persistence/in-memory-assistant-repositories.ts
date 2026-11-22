@@ -3,10 +3,14 @@ import {
   type AssistantAuditRepository,
   type AssistantLlmCallRecord,
   type AssistantLlmCallRepository,
+  type AssistantReviewRecord,
+  type AssistantReviewRepository,
   type AssistantConversationRecord,
   type AssistantConversationRepository,
   type AssistantPendingActionRecord,
   type AssistantPendingActionRepository,
+  type ApprovedAnswerRecord,
+  type ApprovedAnswerRepository,
 } from '../../application/assistant-repositories';
 
 export class InMemoryAssistantConversationRepository implements AssistantConversationRepository {
@@ -62,6 +66,60 @@ export class InMemoryAssistantConversationRepository implements AssistantConvers
       .slice(0, params.limit)
       .map((record) => cloneConversation(record));
     return Promise.resolve(records);
+  }
+
+  public findConversationByTenant(params: {
+    conversationId: string;
+    tenantId: string;
+  }): Promise<AssistantConversationRecord | null> {
+    const record = this.conversations.get(params.conversationId);
+    if (!record || record.tenantId !== params.tenantId) {
+      return Promise.resolve(null);
+    }
+
+    return Promise.resolve(cloneConversation(record));
+  }
+
+  public listTenantConversations(params: {
+    tenantId: string;
+    page: number;
+    pageSize: number;
+    limit?: number;
+    userId?: string;
+    userIds?: string[];
+    status?: 'active' | 'pending_confirmation';
+    from?: Date;
+    to?: Date;
+    search?: string;
+  }): Promise<{ items: AssistantConversationRecord[]; total: number }> {
+    const search = params.search?.trim().toLowerCase();
+    const filtered = [...this.conversations.values()]
+      .filter((record) => record.tenantId === params.tenantId)
+      .filter((record) => (params.userId ? record.userId === params.userId : true))
+      .filter((record) =>
+        params.userIds && params.userIds.length > 0
+          ? params.userIds.includes(record.userId)
+          : true,
+      )
+      .filter((record) => (params.status ? record.status === params.status : true))
+      .filter((record) => (params.from ? record.updatedAt >= params.from : true))
+      .filter((record) => (params.to ? record.updatedAt <= params.to : true))
+      .filter((record) =>
+        search
+          ? record.title.toLowerCase().includes(search) ||
+            record.messages.some((message) => message.text.toLowerCase().includes(search))
+          : true,
+      )
+      .sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime());
+    const effectivePageSize = params.limit ?? params.pageSize;
+    const start = (params.page - 1) * effectivePageSize;
+
+    return Promise.resolve({
+      items: filtered
+        .slice(start, start + effectivePageSize)
+        .map((record) => cloneConversation(record)),
+      total: filtered.length,
+    });
   }
 
   public appendMessage(params: {
@@ -211,6 +269,28 @@ export class InMemoryAssistantAuditRepository implements AssistantAuditRepositor
     this.events.push({ ...event });
     return Promise.resolve();
   }
+
+  public list(params: {
+    tenantId: string;
+    conversationId?: string;
+    userId?: string;
+    eventType?: AssistantAuditEventRecord['eventType'];
+    page: number;
+    pageSize: number;
+  }): Promise<{ items: AssistantAuditEventRecord[]; total: number }> {
+    const filtered = this.events
+      .filter((event) => event.tenantId === params.tenantId)
+      .filter((event) => (params.conversationId ? event.conversationId === params.conversationId : true))
+      .filter((event) => (params.userId ? event.userId === params.userId : true))
+      .filter((event) => (params.eventType ? event.eventType === params.eventType : true))
+      .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
+
+    const start = (params.page - 1) * params.pageSize;
+    return Promise.resolve({
+      items: filtered.slice(start, start + params.pageSize).map((event) => ({ ...event })),
+      total: filtered.length,
+    });
+  }
 }
 
 export class InMemoryAssistantLlmCallRepository implements AssistantLlmCallRepository {
@@ -240,6 +320,75 @@ export class InMemoryAssistantLlmCallRepository implements AssistantLlmCallRepos
       if (params.status && (params.status === 'failed') !== Boolean(record.error)) return false;
       return true;
     });
+    const start = (params.page - 1) * params.pageSize;
+    return Promise.resolve({
+      items: filtered.slice(start, start + params.pageSize).map((record) => ({ ...record })),
+      total: filtered.length,
+    });
+  }
+}
+
+export class InMemoryAssistantReviewRepository implements AssistantReviewRepository {
+  public readonly records: AssistantReviewRecord[] = [];
+
+  public create(record: AssistantReviewRecord): Promise<void> {
+    this.records.push({ ...record });
+    return Promise.resolve();
+  }
+
+  public listByTenant(params: {
+    tenantId: string;
+    conversationId?: string;
+    verdict?: 'correct' | 'incorrect';
+    page: number;
+    pageSize: number;
+  }): Promise<{ items: AssistantReviewRecord[]; total: number }> {
+    const filtered = this.records
+      .filter((record) => record.tenantId === params.tenantId)
+      .filter((record) => (params.conversationId ? record.conversationId === params.conversationId : true))
+      .filter((record) => (params.verdict ? record.verdict === params.verdict : true))
+      .sort((left, right) => right.createdAt.getTime() - left.createdAt.getTime());
+    const start = (params.page - 1) * params.pageSize;
+    return Promise.resolve({
+      items: filtered.slice(start, start + params.pageSize).map((record) => ({ ...record })),
+      total: filtered.length,
+    });
+  }
+}
+
+export class InMemoryApprovedAnswerRepository implements ApprovedAnswerRepository {
+  public readonly records = new Map<string, ApprovedAnswerRecord>();
+
+  public upsert(record: ApprovedAnswerRecord): Promise<void> {
+    this.records.set(`${record.tenantId}:${record.normalizedQuestion}`, { ...record });
+    return Promise.resolve();
+  }
+
+  public findByNormalizedQuestion(params: {
+    tenantId: string;
+    normalizedQuestion: string;
+  }): Promise<ApprovedAnswerRecord | null> {
+    return Promise.resolve(
+      this.records.get(`${params.tenantId}:${params.normalizedQuestion}`) ?? null,
+    );
+  }
+
+  public listByTenant(params: {
+    tenantId: string;
+    search?: string;
+    page: number;
+    pageSize: number;
+  }): Promise<{ items: ApprovedAnswerRecord[]; total: number }> {
+    const search = params.search?.trim().toLowerCase();
+    const filtered = [...this.records.values()]
+      .filter((record) => record.tenantId === params.tenantId)
+      .filter((record) =>
+        search
+          ? record.question.toLowerCase().includes(search) ||
+            record.answer.toLowerCase().includes(search)
+          : true,
+      )
+      .sort((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime());
     const start = (params.page - 1) * params.pageSize;
     return Promise.resolve({
       items: filtered.slice(start, start + params.pageSize).map((record) => ({ ...record })),

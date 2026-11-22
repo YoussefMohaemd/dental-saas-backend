@@ -38,6 +38,22 @@ export interface AssistantConversationRepository {
     userId: string;
     limit: number;
   }): Promise<AssistantConversationRecord[]>;
+  findConversationByTenant?(params: {
+    conversationId: string;
+    tenantId: string;
+  }): Promise<AssistantConversationRecord | null>;
+  listTenantConversations?(params: {
+    tenantId: string;
+    page: number;
+    pageSize: number;
+    limit?: number;
+    userId?: string;
+    userIds?: string[];
+    status?: 'active' | 'pending_confirmation';
+    from?: Date;
+    to?: Date;
+    search?: string;
+  }): Promise<{ items: AssistantConversationRecord[]; total: number }>;
   appendMessage(params: {
     conversationId: string;
     tenantId: string;
@@ -108,7 +124,12 @@ export interface AssistantAuditEventRecord {
     | 'assistant.confirmation.accepted'
     | 'assistant.permission.denied'
     | 'assistant.llm.called'
-    | 'assistant.tool.executed';
+    | 'assistant.tool.executed'
+    | 'assistant.admin.conversation.opened'
+    | 'assistant.admin.review.created'
+    | 'assistant.admin.catalog.companyProfile.updated'
+    | 'assistant.admin.catalog.service.upserted'
+    | 'assistant.admin.catalog.service.deactivated';
   status: 'success' | 'denied' | 'failed';
   details?: Record<string, unknown>;
   createdAt: Date;
@@ -116,6 +137,14 @@ export interface AssistantAuditEventRecord {
 
 export interface AssistantAuditRepository {
   create(event: AssistantAuditEventRecord): Promise<void>;
+  list?(params: {
+    tenantId: string;
+    conversationId?: string;
+    userId?: string;
+    eventType?: AssistantAuditEventRecord['eventType'];
+    page: number;
+    pageSize: number;
+  }): Promise<{ items: AssistantAuditEventRecord[]; total: number }>;
 }
 
 export interface AssistantLlmCallPlanItem {
@@ -159,4 +188,54 @@ export interface AssistantLlmCallRepository {
     page: number;
     pageSize: number;
   }): Promise<{ items: AssistantLlmCallRecord[]; total: number }>;
+}
+
+export interface AssistantReviewRecord {
+  reviewId: string;
+  tenantId: string;
+  conversationId: string;
+  messageId: string;
+  reviewerUserId: string;
+  verdict: 'correct' | 'incorrect';
+  reason?: string;
+  correctedReply?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface AssistantReviewRepository {
+  create(record: AssistantReviewRecord): Promise<void>;
+  listByTenant(params: {
+    tenantId: string;
+    conversationId?: string;
+    verdict?: 'correct' | 'incorrect';
+    page: number;
+    pageSize: number;
+  }): Promise<{ items: AssistantReviewRecord[]; total: number }>;
+}
+
+export interface ApprovedAnswerRecord {
+  answerId: string;
+  tenantId: string;
+  normalizedQuestion: string;
+  question: string;
+  answer: string;
+  sourceReviewId?: string;
+  createdByUserId: string;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface ApprovedAnswerRepository {
+  upsert(record: ApprovedAnswerRecord): Promise<void>;
+  findByNormalizedQuestion(params: {
+    tenantId: string;
+    normalizedQuestion: string;
+  }): Promise<ApprovedAnswerRecord | null>;
+  listByTenant(params: {
+    tenantId: string;
+    search?: string;
+    page: number;
+    pageSize: number;
+  }): Promise<{ items: ApprovedAnswerRecord[]; total: number }>;
 }

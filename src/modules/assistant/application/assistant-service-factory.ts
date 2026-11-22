@@ -20,6 +20,10 @@ import { TranscriptionService } from './transcription-service';
 import { createSpeechToTextProvider } from '../infrastructure/providers/stt-provider-factory';
 import { SttVocabularyService } from './stt-vocabulary-service';
 import { EntityCorrector } from './entity-corrector';
+import { AssistantAdminService } from './assistant-admin-service';
+import { MongooseAssistantReviewRepository } from '../infrastructure/persistence/mongoose/mongoose-assistant-review-repository';
+import { MongooseApprovedAnswerRepository } from '../infrastructure/persistence/mongoose/mongoose-approved-answer-repository';
+import { UserModel } from '../../../shared/infrastructure/persistence/mongoose/models/user.model';
 
 export function createAssistantLookupService(): AssistantLookupService {
   const patientService = new PatientService(new MongoosePatientRepository());
@@ -101,6 +105,7 @@ export function createAssistantService(): AssistantService {
     pendingActionRepository: new MongooseAssistantPendingActionRepository(),
     auditRepository: new MongooseAssistantAuditRepository(),
     llmLogService,
+    approvedAnswerRepository: new MongooseApprovedAnswerRepository(),
     ordersService: new OrdersService(new MongooseOrdersRepository()),
     patientService: new PatientService(new MongoosePatientRepository()),
     doctorService: new DoctorService(new MongooseDoctorRepository()),
@@ -113,6 +118,52 @@ export function createAssistantService(): AssistantService {
       confirmationTtlSeconds: env.AI_ASSISTANT_CONFIRMATION_TTL_SECONDS,
       createToolsEnabled: env.AI_ASSISTANT_CREATE_TOOLS_ENABLED,
       plannerPromptVersion: env.AI_ASSISTANT_PLANNER_PROMPT_VERSION,
+    },
+  });
+}
+
+export function createAssistantAdminService(): AssistantAdminService {
+  return new AssistantAdminService({
+    conversationRepository: new MongooseAssistantConversationRepository(),
+    llmCallRepository: new MongooseAssistantLlmCallRepository(),
+    auditRepository: new MongooseAssistantAuditRepository(),
+    catalogRepository: new MongooseAssistantCatalogRepository(),
+    reviewRepository: new MongooseAssistantReviewRepository(),
+    approvedAnswerRepository: new MongooseApprovedAnswerRepository(),
+    usersDirectory: {
+      searchByName: async ({ tenantId, search, limit }) => {
+        const rows = await UserModel.find({
+          tenantId,
+          status: 'active',
+          fullName: new RegExp(search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'),
+        })
+          .select({ _id: 1, fullName: 1, roles: 1 })
+          .limit(limit)
+          .lean<{ _id: { toHexString(): string }; fullName: string; roles?: string[] }[]>()
+          .exec();
+        return rows.map((row) => ({
+          userId: row._id.toHexString(),
+          fullName: row.fullName,
+          roles: [...(row.roles ?? [])],
+        }));
+      },
+      getByIds: async ({ tenantId, userIds }) => {
+        if (userIds.length === 0) {
+          return [];
+        }
+        const rows = await UserModel.find({
+          tenantId,
+          _id: { $in: userIds },
+        })
+          .select({ _id: 1, fullName: 1, roles: 1 })
+          .lean<{ _id: { toHexString(): string }; fullName: string; roles?: string[] }[]>()
+          .exec();
+        return rows.map((row) => ({
+          userId: row._id.toHexString(),
+          fullName: row.fullName,
+          roles: [...(row.roles ?? [])],
+        }));
+      },
     },
   });
 }

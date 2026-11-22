@@ -77,6 +77,69 @@ export class MongooseAssistantConversationRepository implements AssistantConvers
     return rows.map((row) => toConversationRecord(row));
   }
 
+  public async findConversationByTenant(params: {
+    conversationId: string;
+    tenantId: string;
+  }): Promise<AssistantConversationRecord | null> {
+    const found = await AssistantConversationModel.findOne({
+      conversationId: params.conversationId,
+      tenantId: new Types.ObjectId(params.tenantId),
+    })
+      .lean<AssistantConversationPersistence | null>()
+      .exec();
+
+    if (!found) {
+      return null;
+    }
+
+    return toConversationRecord(found);
+  }
+
+  public async listTenantConversations(params: {
+    tenantId: string;
+    page: number;
+    pageSize: number;
+    limit?: number;
+    userId?: string;
+    userIds?: string[];
+    status?: 'active' | 'pending_confirmation';
+    from?: Date;
+    to?: Date;
+    search?: string;
+  }): Promise<{ items: AssistantConversationRecord[]; total: number }> {
+    const filter: Record<string, unknown> = {
+      tenantId: new Types.ObjectId(params.tenantId),
+      ...(params.userId ? { userId: new Types.ObjectId(params.userId) } : {}),
+      ...(params.status ? { status: params.status } : {}),
+    };
+    if (params.userIds && params.userIds.length > 0) {
+      filter.userId = { $in: params.userIds.map((id) => new Types.ObjectId(id)) };
+    }
+    if (params.from || params.to) {
+      filter.updatedAt = {
+        ...(params.from ? { $gte: params.from } : {}),
+        ...(params.to ? { $lte: params.to } : {}),
+      };
+    }
+    if (params.search?.trim()) {
+      const regex = new RegExp(escapeRegex(params.search.trim()), 'i');
+      filter.$or = [{ title: regex }, { 'messages.text': regex }];
+    }
+
+    const effectivePageSize = params.limit ?? params.pageSize;
+    const [rows, total] = await Promise.all([
+      AssistantConversationModel.find(filter)
+        .sort({ updatedAt: -1 })
+        .skip((params.page - 1) * effectivePageSize)
+        .limit(effectivePageSize)
+        .lean<AssistantConversationPersistence[]>()
+        .exec(),
+      AssistantConversationModel.countDocuments(filter),
+    ]);
+
+    return { items: rows.map((row) => toConversationRecord(row)), total };
+  }
+
   public async appendMessage(params: {
     conversationId: string;
     tenantId: string;
@@ -112,6 +175,10 @@ export class MongooseAssistantConversationRepository implements AssistantConvers
       },
     ).exec();
   }
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function toConversationRecord(

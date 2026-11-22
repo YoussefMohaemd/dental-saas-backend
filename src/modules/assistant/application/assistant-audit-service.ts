@@ -18,7 +18,12 @@ export class AssistantAuditService {
       | 'assistant.confirmation.accepted'
       | 'assistant.permission.denied'
       | 'assistant.llm.called'
-      | 'assistant.tool.executed';
+      | 'assistant.tool.executed'
+      | 'assistant.admin.conversation.opened'
+      | 'assistant.admin.review.created'
+      | 'assistant.admin.catalog.companyProfile.updated'
+      | 'assistant.admin.catalog.service.upserted'
+      | 'assistant.admin.catalog.service.deactivated';
     status: 'success' | 'denied' | 'failed';
     details?: Record<string, unknown>;
   }): Promise<void> {

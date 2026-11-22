@@ -50,4 +50,11 @@ describe('assistant routes integration', () => {
     expect(response.status).toBe(401);
     expect(response.body).toHaveProperty('error.code', 'UNAUTHORIZED');
   });
+
+  it('rejects admin conversations endpoint without bearer authentication', async () => {
+    const response = await request(app).get('/api/v1/ai/admin/conversations');
+
+    expect(response.status).toBe(401);
+    expect(response.body).toHaveProperty('error.code', 'UNAUTHORIZED');
+  });
 });

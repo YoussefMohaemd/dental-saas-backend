@@ -9,10 +9,19 @@ import { getAuthenticatedDataScope } from '../../../shared/presentation/http/htt
 import { ensureObjectId } from '../../../shared/presentation/http/http-utils';
 import { type RequestWithContext } from '../../../shared/presentation/http/request-context';
 import { type AssistantService } from '../application/assistant-service';
+import { type AssistantAdminService } from '../application/assistant-admin-service';
 import { type TranscriptionService } from '../application/transcription-service';
 import { type VoiceLanguage } from '../application/speech-to-text-provider';
 import {
   assistantActionIdParamSchema,
+  assistantAdminApprovedAnswersQuerySchema,
+  assistantAdminAuditQuerySchema,
+  assistantAdminCatalogServicesQuerySchema,
+  assistantAdminCompanyProfileSchema,
+  assistantAdminListConversationsQuerySchema,
+  assistantAdminReviewBodySchema,
+  assistantAdminReviewsQuerySchema,
+  assistantAdminServiceBodySchema,
   assistantConfirmBodySchema,
   assistantConversationIdParamSchema,
   assistantCreateConversationBodySchema,
@@ -30,6 +39,7 @@ export class AssistantController {
     private readonly assistantService: AssistantService,
     private readonly lookupService?: AssistantLookupService,
     private readonly transcriptionService?: TranscriptionService,
+    private readonly adminService?: AssistantAdminService,
   ) {}
 
   public getSuggestions = async (req: Request, res: Response): Promise<void> => {
@@ -101,6 +111,139 @@ export class AssistantController {
     sendOk(res, result, buildRequestMeta(req));
   };
 
+  public listAdminConversations = async (req: Request, res: Response): Promise<void> => {
+    const adminService = this.requireAdminService();
+    const principal = await readPrincipal(req);
+    const query = assistantAdminListConversationsQuerySchema.parse(req.query);
+    const result = await adminService.listConversations(principal, {
+      page: query.page,
+      pageSize: query.pageSize,
+      ...(query.userId ? { userId: query.userId } : {}),
+      ...(query.userSearch ? { userSearch: query.userSearch } : {}),
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.from ? { from: query.from } : {}),
+      ...(query.to ? { to: query.to } : {}),
+      ...(query.search ? { search: query.search } : {}),
+    });
+    sendOk(res, result, buildRequestMeta(req));
+  };
+
+  public getAdminConversation = async (req: Request, res: Response): Promise<void> => {
+    const adminService = this.requireAdminService();
+    const principal = await readPrincipal(req);
+    const { conversationId } = assistantConversationIdParamSchema.parse(req.params);
+    const result = await adminService.getConversationDetails(principal, conversationId);
+    sendOk(res, result, buildRequestMeta(req));
+  };
+
+  public listAdminAuditEvents = async (req: Request, res: Response): Promise<void> => {
+    const adminService = this.requireAdminService();
+    const principal = await readPrincipal(req);
+    const query = assistantAdminAuditQuerySchema.parse(req.query);
+    const result = await adminService.listAuditEvents(principal, {
+      page: query.page,
+      pageSize: query.pageSize,
+      ...(query.conversationId ? { conversationId: query.conversationId } : {}),
+      ...(query.userId ? { userId: query.userId } : {}),
+      ...(query.eventType ? { eventType: query.eventType } : {}),
+    });
+    sendOk(res, result, buildRequestMeta(req));
+  };
+
+  public createAdminReview = async (req: Request, res: Response): Promise<void> => {
+    const adminService = this.requireAdminService();
+    const principal = await readPrincipal(req);
+    const payload = assistantAdminReviewBodySchema.parse(req.body);
+    const result = await adminService.createReview(principal, {
+      conversationId: payload.conversationId,
+      messageId: payload.messageId,
+      verdict: payload.verdict,
+      ...(payload.reason ? { reason: payload.reason } : {}),
+      ...(payload.correctedReply ? { correctedReply: payload.correctedReply } : {}),
+      ...(payload.approvedQuestion ? { approvedQuestion: payload.approvedQuestion } : {}),
+    });
+    sendCreated(res, result, buildRequestMeta(req));
+  };
+
+  public listAdminReviews = async (req: Request, res: Response): Promise<void> => {
+    const adminService = this.requireAdminService();
+    const principal = await readPrincipal(req);
+    const query = assistantAdminReviewsQuerySchema.parse(req.query);
+    const result = await adminService.listReviews(principal, {
+      page: query.page,
+      pageSize: query.pageSize,
+      ...(query.conversationId ? { conversationId: query.conversationId } : {}),
+      ...(query.verdict ? { verdict: query.verdict } : {}),
+    });
+    sendOk(res, result, buildRequestMeta(req));
+  };
+
+  public listAdminApprovedAnswers = async (req: Request, res: Response): Promise<void> => {
+    const adminService = this.requireAdminService();
+    const principal = await readPrincipal(req);
+    const query = assistantAdminApprovedAnswersQuerySchema.parse(req.query);
+    const result = await adminService.listApprovedAnswers(principal, {
+      page: query.page,
+      pageSize: query.pageSize,
+      ...(query.search ? { search: query.search } : {}),
+    });
+    sendOk(res, result, buildRequestMeta(req));
+  };
+
+  public getAdminCompanyProfile = async (req: Request, res: Response): Promise<void> => {
+    const adminService = this.requireAdminService();
+    const principal = await readPrincipal(req);
+    const result = await adminService.getCompanyProfile(principal);
+    sendOk(res, result, buildRequestMeta(req));
+  };
+
+  public updateAdminCompanyProfile = async (req: Request, res: Response): Promise<void> => {
+    const adminService = this.requireAdminService();
+    const principal = await readPrincipal(req);
+    const payload = assistantAdminCompanyProfileSchema.parse(req.body);
+    await adminService.updateCompanyProfile(principal, payload);
+    sendOk(res, { success: true }, buildRequestMeta(req));
+  };
+
+  public listAdminCatalogServices = async (req: Request, res: Response): Promise<void> => {
+    const adminService = this.requireAdminService();
+    const principal = await readPrincipal(req);
+    const query = assistantAdminCatalogServicesQuerySchema.parse(req.query);
+    const services = await adminService.listServices(principal, query.includeInactive);
+    sendOk(res, services, buildRequestMeta(req));
+  };
+
+  public upsertAdminCatalogService = async (req: Request, res: Response): Promise<void> => {
+    const adminService = this.requireAdminService();
+    const principal = await readPrincipal(req);
+    const payload = assistantAdminServiceBodySchema.parse(req.body);
+    const serviceIdParam = req.params.serviceId;
+    const serviceIdFromParam =
+      typeof serviceIdParam === 'string' ? serviceIdParam.trim() : undefined;
+    const resolvedPayload = serviceIdFromParam
+      ? { ...payload, serviceId: serviceIdFromParam }
+      : payload;
+    await adminService.upsertService(principal, resolvedPayload);
+    sendOk(res, { success: true }, buildRequestMeta(req));
+  };
+
+  public deactivateAdminCatalogService = async (req: Request, res: Response): Promise<void> => {
+    const adminService = this.requireAdminService();
+    const principal = await readPrincipal(req);
+    const rawServiceId = req.params.serviceId;
+    const serviceId = typeof rawServiceId === 'string' ? rawServiceId.trim() : '';
+    if (!serviceId) {
+      throw new ApplicationError({
+        message: 'serviceId is required',
+        statusCode: 400,
+        code: APPLICATION_ERROR_CODES.VALIDATION_ERROR,
+        expose: true,
+      });
+    }
+    await adminService.deactivateService(principal, serviceId);
+    sendOk(res, { success: true }, buildRequestMeta(req));
+  };
+
   public lookup = async (req: Request, res: Response): Promise<void> => {
     if (!this.lookupService) {
       throw new ApplicationError({
@@ -167,6 +310,17 @@ export class AssistantController {
 
     sendOk(res, result, buildRequestMeta(req));
   };
+
+  private requireAdminService(): AssistantAdminService {
+    if (!this.adminService) {
+      throw new ApplicationError({
+        message: 'Assistant admin service is not configured',
+        statusCode: 503,
+        code: APPLICATION_ERROR_CODES.INTERNAL_ERROR,
+      });
+    }
+    return this.adminService;
+  }
 }
 
 async function readPrincipal(req: Request): Promise<{

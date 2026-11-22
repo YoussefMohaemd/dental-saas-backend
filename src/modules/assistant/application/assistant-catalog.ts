@@ -5,6 +5,8 @@ export interface AssistantServiceRecord {
   basePrice: number;
   turnaroundDays: number;
   scanRequirements: string[];
+  isActive?: boolean;
+  sortOrder?: number;
 }
 
 export interface AssistantCompanyProfileRecord {

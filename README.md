@@ -87,6 +87,12 @@ Copy `.env.example` to `.env` and adjust values as needed.
   - `GET /api/v1/assistant/conversations/:id`
   - `POST /api/v1/assistant/conversations/:id/messages`
   - `POST /api/v1/assistant/actions/:id/confirm`
+  - Admin review endpoints (also aliased under `/api/v1/ai/**`):
+    - `GET /api/v1/assistant/admin/conversations` and `GET /api/v1/assistant/admin/conversations/:id` (requires `assistant.conversations.review`)
+    - `POST /api/v1/assistant/admin/reviews`, `GET /api/v1/assistant/admin/reviews`, `GET /api/v1/assistant/admin/approved-answers` (requires `assistant.conversations.review`)
+    - `GET /api/v1/assistant/admin/audit-events` (requires `assistant.conversations.review`)
+    - `GET/PUT /api/v1/assistant/admin/catalog/company-profile`
+    - `GET/POST/PUT/DELETE /api/v1/assistant/admin/catalog/services` (catalog endpoints require `assistant.catalog.manage`)
 - User/role provisioning endpoints under `/api/v1`:
   - `GET /api/v1/users` (protected)
   - `GET /api/v1/users/:userId` (protected)
