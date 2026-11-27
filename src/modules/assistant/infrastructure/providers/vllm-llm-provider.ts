@@ -81,6 +81,7 @@ export class VllmAssistantLlmProvider implements AssistantLlmProvider {
               content: buildSystemPromptWithTools(request.systemPrompt, request.tools),
             },
             ...(request.history ?? []),
+            ...mapToolTurnsToOpenAiMessages(request.toolTurns ?? []),
             { role: 'user', content: request.userMessage },
           ],
           temperature: 0,
@@ -134,6 +135,14 @@ export class VllmAssistantLlmProvider implements AssistantLlmProvider {
       const message = parsed.data.choices[0]?.message;
       const toolCalls = message?.tool_calls;
       if (toolCalls && toolCalls.length > 0) {
+        const providerState = toolCalls.map((call) => ({
+          id: `tool-${call.function.name}`,
+          type: 'function',
+          function: {
+            name: call.function.name,
+            arguments: call.function.arguments ?? '{}',
+          },
+        }));
         const actions: AssistantPlanAction[] = toolCalls.map((call, index) => ({
           id: `tool-${index + 1}`,
           tool: call.function.name,
@@ -144,6 +153,7 @@ export class VllmAssistantLlmProvider implements AssistantLlmProvider {
         return {
           reply: 'Assistant planned tool execution.',
           actions,
+          providerState,
         };
       }
 
@@ -221,4 +231,39 @@ function parseJsonObject(value: string): Record<string, unknown> {
 
 function stripTrailingSlash(value: string): string {
   return value.endsWith('/') ? value.slice(0, -1) : value;
+}
+
+function mapToolTurnsToOpenAiMessages(
+  toolTurns: NonNullable<AssistantLlmCompletionRequest['toolTurns']>,
+): Array<Record<string, unknown>> {
+  const messages: Array<Record<string, unknown>> = [];
+  for (const turn of toolTurns) {
+    const callIdByActionId = new Map<string, string>();
+    if (turn.calls.length > 0) {
+      messages.push({
+        role: 'assistant',
+        tool_calls: turn.calls.map((call, index) => {
+          const callId = `call-${call.id || call.tool}-${index}`;
+          callIdByActionId.set(call.id, callId);
+          return {
+            id: callId,
+            type: 'function',
+            function: {
+              name: call.tool,
+              arguments: JSON.stringify(call.arguments ?? {}),
+            },
+          };
+        }),
+      });
+    }
+
+    for (const result of turn.results) {
+      messages.push({
+        role: 'tool',
+        tool_call_id: callIdByActionId.get(result.actionId) ?? result.actionId,
+        content: JSON.stringify({ ok: result.ok, payload: result.payload }),
+      });
+    }
+  }
+  return messages;
 }

@@ -133,7 +133,85 @@ describe('GeminiAssistantLlmProvider', () => {
     const declaration = request.config?.tools?.[0]?.functionDeclarations?.[0];
     expect(declaration?.description).toContain(tool.argumentsHint);
     expect(declaration?.parametersJsonSchema).toEqual(tool.parameters);
-    expect(request.config).toMatchObject({ maxOutputTokens: 450 });
+    expect(request.config).toMatchObject({ maxOutputTokens: 1024 });
+  });
+
+  it('replays prior model parts and appends functionResponse parts in order', async () => {
+    const generateContent = vi.fn().mockResolvedValue({
+      text: 'ok',
+      functionCalls: [],
+      candidates: [{ content: { parts: [{ text: 'ok' }] } }],
+    });
+    const provider = new GeminiAssistantLlmProvider({
+      apiKey: 'test-key',
+      model: 'gemini-test',
+      timeoutMs: 1_000,
+      client: { models: { generateContent } },
+    });
+
+    await provider.completePlan({
+      userMessage: 'continue',
+      systemPrompt: 'Use tools.',
+      tools: [],
+      languageHint: 'en',
+      toolTurns: [
+        {
+          calls: [
+            {
+              id: 'a1',
+              tool: 'search_orders',
+              arguments: { patientName: 'seif' },
+              dependsOn: [],
+            },
+          ],
+          providerState: [{ functionCall: { name: 'search_orders', args: { patientName: 'seif' } } }],
+          results: [
+            {
+              actionId: 'a1',
+              tool: 'search_orders',
+              ok: true,
+              payload: { items: [{ id: 'o1' }] },
+            },
+          ],
+        },
+      ],
+    });
+
+    const request = generateContent.mock.calls[0]?.[0] as { contents?: Array<{ role: string; parts: unknown[] }> };
+    expect(request.contents?.[0]?.role).toBe('model');
+    expect(request.contents?.[1]?.role).toBe('user');
+    expect(request.contents?.[1]?.parts?.[0]).toEqual(
+      expect.objectContaining({
+        functionResponse: expect.objectContaining({
+          name: 'search_orders',
+        }),
+      }),
+    );
+  });
+
+  it('omits toolTurns when they are empty', async () => {
+    const generateContent = vi.fn().mockResolvedValue({
+      text: 'ok',
+      functionCalls: [],
+    });
+    const provider = new GeminiAssistantLlmProvider({
+      apiKey: 'test-key',
+      model: 'gemini-test',
+      timeoutMs: 1_000,
+      client: { models: { generateContent } },
+    });
+
+    await provider.completePlan({
+      userMessage: 'hello',
+      systemPrompt: 'system',
+      tools: [],
+      languageHint: 'en',
+      toolTurns: [],
+    });
+
+    const request = generateContent.mock.calls[0]?.[0] as { contents?: Array<{ role: string }> };
+    expect(request.contents).toHaveLength(1);
+    expect(request.contents?.[0]?.role).toBe('user');
   });
 
   it('parses a planner JSON object from Gemini text when no function calls are returned', async () => {

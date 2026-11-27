@@ -40,6 +40,7 @@ import {
   matchesBilingualEntityName,
   matchesBilingualText,
 } from '../../../shared/application/text/bilingual-search';
+import { rankOrderCandidates, type OrderListItem } from './order-resolver';
 
 export interface AssistantActionExecutionSummary {
   actionId: string;
@@ -75,6 +76,8 @@ interface AssistantServiceRowInput {
 interface AssistantServiceRow extends Omit<AssistantServiceRowInput, 'serviceId' | 'serviceName'> {
   serviceId: string;
 }
+
+type UpdateOrderServicesMode = 'add' | 'replace';
 
 const emptyArgsSchema = z.object({}).strict();
 
@@ -162,6 +165,8 @@ const updateOrderArgsSchema = z
   .object({
     orderId: z.string().trim().min(1).optional(),
     patientName: z.string().trim().min(1).optional(),
+    doctorName: z.string().trim().min(1).optional(),
+    clinicName: z.string().trim().min(1).optional(),
     payload: z.record(z.string(), z.unknown()),
   })
   .refine((value) => value.orderId !== undefined || value.patientName !== undefined, {
@@ -502,23 +507,32 @@ export class AssistantActionExecutor {
           : await this.dependencies.ordersService.listOrders(query, pagination);
 
       const now = Date.now();
-      const items = result.items.filter((item) => {
+      const filteredByOverdue = result.items.filter((item) => {
         if (!args.overdue) {
           return true;
         }
         return new Date(item.dueDate).getTime() < now;
-      }).filter((item) => {
-        if (args.patientName && !matchesBilingualEntityName(args.patientName, item.patientName)) {
-          return false;
-        }
-        if (args.doctorName && !matchesBilingualEntityName(args.doctorName, item.doctorName)) {
-          return false;
-        }
-        if (args.clinicName && !matchesBilingualEntityName(args.clinicName, item.clinicName)) {
-          return false;
-        }
-        return true;
       });
+
+      const items = args.patientName
+        ? rankOrderCandidates(
+            {
+              query: search,
+              patientName: args.patientName,
+              doctorName: args.doctorName,
+              clinicName: args.clinicName,
+            },
+            filteredByOverdue as OrderListItem[],
+          ).items
+        : filteredByOverdue.filter((item) => {
+            if (args.doctorName && !matchesBilingualEntityName(args.doctorName, item.doctorName)) {
+              return false;
+            }
+            if (args.clinicName && !matchesBilingualEntityName(args.clinicName, item.clinicName)) {
+              return false;
+            }
+            return true;
+          });
 
       const meta =
         args.overdue || usesEntityNameFilter
@@ -887,64 +901,36 @@ export class AssistantActionExecutor {
   private async resolveOrderIdForDetails(
     orderIdOrNumber: string,
     context: AssistantExecutionContext,
+    options?: {
+      patientName?: string | undefined;
+      doctorName?: string | undefined;
+      clinicName?: string | undefined;
+    },
   ): Promise<string> {
     if (objectIdRegex.test(orderIdOrNumber)) {
       return orderIdOrNumber;
     }
 
-    const query = {
-      scope: context.scope,
-      search: orderIdOrNumber,
-      sortBy: 'createdAt' as const,
-      sortDirection: 'desc' as const,
-      statuses: [],
-      serviceIds: [],
-    };
-    const firstPage = await this.dependencies.ordersService.listOrders(query, {
-      page: 1,
-      pageSize: 100,
-    });
-    const candidateItems = [...firstPage.items];
-    for (let page = 2; page <= firstPage.meta.totalPages; page += 1) {
-      const nextPage = await this.dependencies.ordersService.listOrders(query, {
-        page,
-        pageSize: 100,
-      });
-      candidateItems.push(...nextPage.items);
-    }
-
-    const exactMatches = candidateItems.filter((item) =>
-      matchesBilingualEntityName(orderIdOrNumber, item.orderNumber),
+    const candidateItems = await this.listOrderCandidates(orderIdOrNumber, context);
+    const ranked = rankOrderCandidates(
+      {
+        query: orderIdOrNumber,
+        patientName: options?.patientName,
+        doctorName: options?.doctorName,
+        clinicName: options?.clinicName,
+      },
+      candidateItems as OrderListItem[],
     );
-    if (exactMatches.length === 1) {
-      const [exactMatch] = exactMatches;
-      if (exactMatch) {
-        return exactMatch.id;
+
+    if (ranked.items.length === 1) {
+      const [match] = ranked.items;
+      if (match) {
+        return match.id;
       }
     }
-    if (exactMatches.length > 1) {
+    if (ranked.items.length > 1) {
       throw new ApplicationError({
         message: `Multiple orders match '${orderIdOrNumber}'. Please provide orderId.`,
-        statusCode: 400,
-        code: APPLICATION_ERROR_CODES.VALIDATION_ERROR,
-        expose: true,
-      });
-    }
-
-    const patientMatches = candidateItems.filter(
-      (item) =>
-        typeof item.patientName === 'string' &&
-        matchesBilingualEntityName(orderIdOrNumber, item.patientName),
-    );
-    if (patientMatches.length === 1) {
-      const [patientMatch] = patientMatches;
-      if (patientMatch) {
-        return patientMatch.id;
-      }
-    }
-    if (patientMatches.length > 1) {
-      throw new ApplicationError({
-        message: `Multiple orders match patient '${orderIdOrNumber}'. Please provide orderId.`,
         statusCode: 400,
         code: APPLICATION_ERROR_CODES.VALIDATION_ERROR,
         expose: true,
@@ -998,9 +984,39 @@ export class AssistantActionExecutor {
       dueDate: string;
     }>
   > {
+    const candidateItems = await this.listOrderCandidates(orderIdOrNumber, context);
+    const ranked = rankOrderCandidates({ query: orderIdOrNumber }, candidateItems as OrderListItem[]);
+    if (ranked.items.length <= 1) {
+      return [];
+    }
+    return ranked.items.map((item) => ({
+      id: item.id,
+      orderNumber: item.orderNumber,
+      patientName: item.patientName ?? '',
+      doctorName: item.doctorName ?? '',
+      clinicName: item.clinicName ?? '',
+      status: item.status ?? '',
+      dueDate: item.dueDate ?? '',
+    }));
+  }
+
+  private async listOrderCandidates(
+    searchText: string,
+    context: AssistantExecutionContext,
+  ): Promise<
+    Array<{
+      id: string;
+      orderNumber: string;
+      patientName: string;
+      doctorName: string;
+      clinicName: string;
+      status: string;
+      dueDate: string;
+    }>
+  > {
     const query = {
       scope: context.scope,
-      search: orderIdOrNumber,
+      search: searchText,
       sortBy: 'createdAt' as const,
       sortDirection: 'desc' as const,
       statuses: [],
@@ -1018,25 +1034,7 @@ export class AssistantActionExecutor {
       });
       candidateItems.push(...nextPage.items);
     }
-
-    const exactMatches = candidateItems.filter((item) =>
-      matchesBilingualEntityName(orderIdOrNumber, item.orderNumber),
-    );
-    const patientMatches = candidateItems.filter(
-      (item) =>
-        typeof item.patientName === 'string' &&
-        matchesBilingualEntityName(orderIdOrNumber, item.patientName),
-    );
-    const source = exactMatches.length > 1 ? exactMatches : patientMatches;
-    return source.map((item) => ({
-      id: item.id,
-      orderNumber: item.orderNumber,
-      patientName: item.patientName,
-      doctorName: item.doctorName,
-      clinicName: item.clinicName,
-      status: item.status,
-      dueDate: item.dueDate,
-    }));
+    return candidateItems;
   }
 
   private async parseCreateOrderPayload(
@@ -1729,6 +1727,7 @@ export class AssistantActionExecutor {
         isLocked: z.boolean().optional(),
         hasNotes: z.boolean().optional(),
         notes: z.string().optional(),
+        servicesMode: z.enum(['add', 'replace']).optional(),
         creationData: z
           .object({
             services: z.array(
@@ -1969,13 +1968,18 @@ export class AssistantActionExecutor {
         expose: true,
       });
     }
-    const resolvedOrderId = await this.resolveOrderIdForDetails(orderSelector, context);
+    const resolvedOrderId = await this.resolveOrderIdForDetails(orderSelector, context, {
+      patientName: args.patientName,
+      doctorName: args.doctorName,
+      clinicName: args.clinicName,
+    });
     const parsedPayload = this.parseUpdateOrderPayload(args.payload);
     const {
       patientName: _patientName,
       doctorName: _doctorName,
       clinicName: _clinicName,
       creationData: parsedCreationData,
+      servicesMode,
       ...orderFields
     } = parsedPayload;
     const normalizedPayload: OrderUpdatePayload = { ...orderFields };
@@ -2003,12 +2007,22 @@ export class AssistantActionExecutor {
       );
     }
     if (parsedCreationData) {
+      const incomingServices = await this.resolveAssistantServiceRows(
+        parsedCreationData.services,
+        context.tenantId,
+      );
+      const effectiveServicesMode: UpdateOrderServicesMode = servicesMode ?? 'add';
+      const mergedServices =
+        effectiveServicesMode === 'replace'
+          ? incomingServices
+          : await this.mergeWithExistingOrderServices(
+              resolvedOrderId,
+              incomingServices,
+              context.scope,
+            );
       normalizedPayload.creationData = {
         ...parsedCreationData,
-        services: await this.resolveAssistantServiceRows(
-          parsedCreationData.services,
-          context.tenantId,
-        ),
+        services: mergedServices,
       };
     }
 
@@ -2016,6 +2030,57 @@ export class AssistantActionExecutor {
       orderId: resolvedOrderId,
       payload: normalizedPayload,
     };
+  }
+
+  private async mergeWithExistingOrderServices(
+    orderId: string,
+    incomingServices: AssistantServiceRow[],
+    scope: DataVisibilityScope,
+  ): Promise<AssistantServiceRow[]> {
+    if (incomingServices.length === 0) {
+      return [];
+    }
+    const order = await this.dependencies.ordersService.getOrderById(orderId, scope);
+    const existingServices = order.creationData?.services ?? [];
+    if (existingServices.length === 0) {
+      return incomingServices;
+    }
+
+    const merged = existingServices.map((service) => ({
+      serviceId: service.serviceId,
+      serviceDetails: { ...service.serviceDetails },
+      serviceForm: { ...service.serviceForm },
+      selectedTeeth: Array.from(new Set(service.selectedTeeth)).sort((a, b) => a - b),
+      scanRequirements: [...(service.scanRequirements ?? [])],
+      fileReferences: [...(service.fileReferences ?? [])],
+    }));
+
+    for (const incoming of incomingServices) {
+      const existingIndex = merged.findIndex((service) => service.serviceId === incoming.serviceId);
+      if (existingIndex === -1) {
+        merged.push({
+          ...incoming,
+          selectedTeeth: Array.from(new Set(incoming.selectedTeeth)).sort((a, b) => a - b),
+        });
+        continue;
+      }
+
+      const current = merged[existingIndex];
+      if (!current) {
+        continue;
+      }
+      merged[existingIndex] = {
+        ...current,
+        ...incoming,
+        selectedTeeth: Array.from(
+          new Set([...current.selectedTeeth, ...incoming.selectedTeeth]),
+        ).sort((a, b) => a - b),
+        serviceDetails: incoming.serviceDetails,
+        serviceForm: incoming.serviceForm,
+      };
+    }
+
+    return merged;
   }
 }
 

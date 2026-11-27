@@ -1,0 +1,166 @@
+import { Types } from 'mongoose';
+import { describe, expect, it, vi } from 'vitest';
+
+import { ActionPlanner } from './action-planner';
+import { runAgentLoop } from './assistant-agent-loop';
+import { PermissionGuard } from './permission-guard';
+import { buildAssistantToolRegistry } from './tool-registry';
+
+const principal = {
+  tenantId: '66f100000000000000000001',
+  userId: '66f1000000000000000000aa',
+  roles: ['staff'] as string[],
+  scope: {
+    tenantId: new Types.ObjectId('66f100000000000000000001'),
+    userId: new Types.ObjectId('66f1000000000000000000aa'),
+    roles: ['staff'],
+    isAdmin: false,
+    isDoctor: false,
+    isTechnician: false,
+    isStaff: true,
+    isManager: false,
+  },
+};
+
+describe('runAgentLoop', () => {
+  it('uses exactly one model call for simple read requests', async () => {
+    const completeRound = vi.fn().mockResolvedValue({
+      reply: 'Done',
+      actions: [{ id: 'a1', tool: 'search_orders', arguments: { overdue: true }, dependsOn: [] }],
+    });
+    const result = await runAgentLoop(
+      {
+        content: 'show overdue orders',
+        history: [],
+        principal,
+        maxRounds: 4,
+      },
+      {
+        completeRound,
+        actionPlanner: new ActionPlanner({ maxActionsPerMessage: 8, maxPlanningRounds: 4 }),
+        toolRegistry: buildAssistantToolRegistry(),
+        permissionGuard: new PermissionGuard(),
+        actionExecutor: {
+          executeReadActions: vi.fn().mockResolvedValue([
+            { actionId: 'a1', tool: 'search_orders', status: 'executed', result: { items: [] } },
+          ]),
+          validateWriteActionDraft: vi.fn(),
+        } as never,
+      },
+    );
+
+    expect(completeRound).toHaveBeenCalledTimes(1);
+    expect(result.pendingDrafts).toHaveLength(0);
+    expect(result.rounds).toBe(1);
+  });
+
+  it('for write intent, executes read then drafts write on next round', async () => {
+    const completeRound = vi
+      .fn()
+      .mockResolvedValueOnce({
+        reply: 'Searching',
+        actions: [{ id: 'a1', tool: 'search_orders', arguments: { patientName: 'seif' }, dependsOn: [] }],
+      })
+      .mockResolvedValueOnce({
+        reply: 'Prepared',
+        actions: [
+          {
+            id: 'a2',
+            tool: 'update_order',
+            arguments: {
+              orderId: '66f100000000000000000777',
+              payload: { creationData: { services: [{ serviceId: 'fmb', selectedTeeth: [25] }] } },
+            },
+            dependsOn: [],
+          },
+        ],
+      });
+    const validateWriteActionDraft = vi.fn().mockResolvedValue({
+      orderId: '66f100000000000000000777',
+      payload: { creationData: { services: [{ serviceId: 'fmb', selectedTeeth: [25] }] } },
+    });
+    const result = await runAgentLoop(
+      {
+        content: 'add FMB to tooth 25 for seif',
+        history: [],
+        principal,
+        maxRounds: 4,
+      },
+      {
+        completeRound,
+        actionPlanner: new ActionPlanner({ maxActionsPerMessage: 8, maxPlanningRounds: 4 }),
+        toolRegistry: buildAssistantToolRegistry(),
+        permissionGuard: new PermissionGuard(),
+        actionExecutor: {
+          executeReadActions: vi
+            .fn()
+            .mockResolvedValue([{ actionId: 'a1', tool: 'search_orders', status: 'executed', result: { items: [{ id: 'o1' }] } }]),
+          validateWriteActionDraft,
+        } as never,
+      },
+    );
+
+    expect(completeRound).toHaveBeenCalledTimes(2);
+    expect(validateWriteActionDraft).toHaveBeenCalledTimes(1);
+    expect(result.pendingDrafts).toHaveLength(1);
+    expect(result.pendingDrafts[0]?.tool).toBe('update_order');
+  });
+
+  it('stops when max rounds are reached', async () => {
+    const result = await runAgentLoop(
+      {
+        content: 'عدل طلب سيف',
+        history: [],
+        principal,
+        maxRounds: 2,
+      },
+      {
+        completeRound: vi.fn().mockResolvedValue({
+          reply: 'still searching',
+          actions: [{ id: 'a1', tool: 'search_orders', arguments: { patientName: 'seif' }, dependsOn: [] }],
+        }),
+        actionPlanner: new ActionPlanner({ maxActionsPerMessage: 8, maxPlanningRounds: 4 }),
+        toolRegistry: buildAssistantToolRegistry(),
+        permissionGuard: new PermissionGuard(),
+        actionExecutor: {
+          executeReadActions: vi.fn().mockResolvedValue([
+            { actionId: 'a1', tool: 'search_orders', status: 'executed', result: { items: [] } },
+          ]),
+          validateWriteActionDraft: vi.fn(),
+        } as never,
+      },
+    );
+
+    expect(result.rounds).toBe(2);
+    expect(result.reply).toContain('تعذر إكمال الطلب');
+  });
+
+  it('rejects multiple write actions in one round', async () => {
+    await expect(
+      runAgentLoop(
+        {
+          content: 'create and update',
+          history: [],
+          principal,
+          maxRounds: 4,
+        },
+        {
+          completeRound: vi.fn().mockResolvedValue({
+            reply: 'draft',
+            actions: [
+              { id: 'a1', tool: 'create_patient', arguments: { payload: { name: 'A' } }, dependsOn: [] },
+              { id: 'a2', tool: 'update_order', arguments: { orderId: 'o1', payload: { notes: 'x' } }, dependsOn: [] },
+            ],
+          }),
+          actionPlanner: new ActionPlanner({ maxActionsPerMessage: 8, maxPlanningRounds: 4 }),
+          toolRegistry: buildAssistantToolRegistry(),
+          permissionGuard: new PermissionGuard(),
+          actionExecutor: {
+            executeReadActions: vi.fn().mockResolvedValue([]),
+            validateWriteActionDraft: vi.fn(),
+          } as never,
+        },
+      ),
+    ).rejects.toThrow('Only one write action is allowed per assistant message');
+  });
+});

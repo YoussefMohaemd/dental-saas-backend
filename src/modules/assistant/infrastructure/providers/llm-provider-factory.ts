@@ -15,6 +15,7 @@ export interface AssistantLlmProviderConfig {
   groqBaseUrl: string | undefined;
   groqMaxCompletionTokens?: number;
   maxOutputTokens?: number;
+  geminiThinkingBudget?: number;
   geminiApiKey?: string | undefined;
   cloudflareAccountId?: string | undefined;
   cloudflareApiToken?: string | undefined;
@@ -70,6 +71,9 @@ export function createAssistantLlmProvider(
       apiKey: config.geminiApiKey,
       ...(config.maxOutputTokens !== undefined
         ? { maxOutputTokens: config.maxOutputTokens }
+        : {}),
+      ...(config.geminiThinkingBudget !== undefined
+        ? { thinkingBudget: config.geminiThinkingBudget }
         : {}),
     });
   }

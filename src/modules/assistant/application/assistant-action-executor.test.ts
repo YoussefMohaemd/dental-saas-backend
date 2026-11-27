@@ -1333,6 +1333,7 @@ describe('AssistantActionExecutor', () => {
       payload: {
         orderId: '66f100000000000000000777',
         payload: {
+          servicesMode: 'replace',
           creationData: {
             services: [{ serviceId: 'surgical-guide', selectedTeeth: [14, 15] }],
           },
@@ -1372,6 +1373,180 @@ describe('AssistantActionExecutor', () => {
           }),
         }),
       ],
+      context.scope,
+    );
+  });
+
+  it('update_order add mode keeps existing services', async () => {
+    const updateOrder = vi.fn().mockResolvedValue({
+      id: '66f100000000000000000778',
+      priority: 'Normal',
+      dueDate: '2026-11-20T00:00:00.000Z',
+      notes: '',
+    });
+    const replaceSubOrders = vi.fn().mockResolvedValue([]);
+    const getOrderById = vi.fn().mockResolvedValue({
+      id: '66f100000000000000000778',
+      creationData: {
+        services: [{ serviceId: 'treatment-plan', selectedTeeth: [24] }],
+      },
+      subOrders: [],
+    });
+    const executor = new AssistantActionExecutor({
+      ordersService: {
+        updateOrder,
+        replaceSubOrders,
+        getOrderById,
+      } as never,
+      patientService: {} as never,
+      doctorService: {} as never,
+      clinicService: {} as never,
+      catalogRepository: {
+        listServices: vi.fn().mockResolvedValue([
+          { serviceId: 'treatment-plan', name: 'Treatment Plan', basePrice: 100, scanRequirements: [] },
+          { serviceId: 'fmb', name: 'FMB', basePrice: 200, scanRequirements: [] },
+        ]),
+      } as never,
+    });
+
+    await executor.executeConfirmedWriteAction({
+      actionId: 'a-update-order-add-services',
+      toolName: 'update_order',
+      payload: {
+        orderId: '66f100000000000000000778',
+        payload: {
+          creationData: {
+            services: [{ serviceName: 'FMB', selectedTeeth: [25] }],
+          },
+        },
+      },
+      context,
+    });
+
+    expect(updateOrder).toHaveBeenCalledWith(
+      '66f100000000000000000778',
+      expect.objectContaining({
+        creationData: {
+          services: expect.arrayContaining([
+            expect.objectContaining({ serviceId: 'treatment-plan', selectedTeeth: [24] }),
+            expect.objectContaining({ serviceId: 'fmb', selectedTeeth: [25] }),
+          ]),
+        },
+      }),
+      context.scope,
+    );
+    expect(replaceSubOrders).toHaveBeenCalledWith(
+      '66f100000000000000000778',
+      expect.arrayContaining([
+        expect.objectContaining({ creationData: expect.objectContaining({ serviceId: 'treatment-plan' }) }),
+        expect.objectContaining({ creationData: expect.objectContaining({ serviceId: 'fmb' }) }),
+      ]),
+      context.scope,
+    );
+  });
+
+  it('update_order add mode merges teeth for the same serviceId and recalculates amount and units', async () => {
+    const updateOrder = vi.fn().mockResolvedValue({
+      id: '66f100000000000000000779',
+      priority: 'Normal',
+      dueDate: '2026-11-20T00:00:00.000Z',
+      notes: '',
+    });
+    const executor = new AssistantActionExecutor({
+      ordersService: {
+        updateOrder,
+        replaceSubOrders: vi.fn().mockResolvedValue([]),
+        getOrderById: vi.fn().mockResolvedValue({
+          id: '66f100000000000000000779',
+          creationData: {
+            services: [{ serviceId: 'fmb', selectedTeeth: [24] }],
+          },
+          subOrders: [],
+        }),
+      } as never,
+      patientService: {} as never,
+      doctorService: {} as never,
+      clinicService: {} as never,
+      catalogRepository: {
+        listServices: vi.fn().mockResolvedValue([{ serviceId: 'fmb', name: 'FMB', basePrice: 300, scanRequirements: [] }]),
+      } as never,
+    });
+
+    await executor.executeConfirmedWriteAction({
+      actionId: 'a-update-order-merge-same-service',
+      toolName: 'update_order',
+      payload: {
+        orderId: '66f100000000000000000779',
+        payload: {
+          creationData: {
+            services: [{ serviceId: 'fmb', selectedTeeth: [25] }],
+          },
+        },
+      },
+      context,
+    });
+
+    expect(updateOrder).toHaveBeenCalledWith(
+      '66f100000000000000000779',
+      expect.objectContaining({
+        units: 2,
+        amount: 300,
+        creationData: {
+          services: [expect.objectContaining({ serviceId: 'fmb', selectedTeeth: [24, 25] })],
+        },
+      }),
+      context.scope,
+    );
+  });
+
+  it('update_order replace mode replaces services', async () => {
+    const updateOrder = vi.fn().mockResolvedValue({
+      id: '66f100000000000000000780',
+      priority: 'Normal',
+      dueDate: '2026-11-20T00:00:00.000Z',
+      notes: '',
+    });
+    const getOrderById = vi.fn();
+    const executor = new AssistantActionExecutor({
+      ordersService: {
+        updateOrder,
+        replaceSubOrders: vi.fn().mockResolvedValue([]),
+        getOrderById,
+      } as never,
+      patientService: {} as never,
+      doctorService: {} as never,
+      clinicService: {} as never,
+      catalogRepository: {
+        listServices: vi.fn().mockResolvedValue([
+          { serviceId: 'treatment-plan', name: 'Treatment Plan', basePrice: 100, scanRequirements: [] },
+          { serviceId: 'fmb', name: 'FMB', basePrice: 200, scanRequirements: [] },
+        ]),
+      } as never,
+    });
+
+    await executor.executeConfirmedWriteAction({
+      actionId: 'a-update-order-replace-services',
+      toolName: 'update_order',
+      payload: {
+        orderId: '66f100000000000000000780',
+        payload: {
+          servicesMode: 'replace',
+          creationData: {
+            services: [{ serviceId: 'fmb', selectedTeeth: [25] }],
+          },
+        },
+      },
+      context,
+    });
+
+    expect(getOrderById).not.toHaveBeenCalled();
+    expect(updateOrder).toHaveBeenCalledWith(
+      '66f100000000000000000780',
+      expect.objectContaining({
+        creationData: {
+          services: [expect.objectContaining({ serviceId: 'fmb', selectedTeeth: [25] })],
+        },
+      }),
       context.scope,
     );
   });

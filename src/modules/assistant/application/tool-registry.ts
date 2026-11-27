@@ -9,6 +9,26 @@ import {
 } from '../domain/assistant.types';
 import { ORDER_RESTORATION_VALUES } from '../../orders/domain/order';
 
+const orderServiceRowParameters: Record<string, unknown> = {
+  type: 'object',
+  properties: {
+    serviceId: { type: 'string', description: 'Canonical service ID' },
+    serviceName: { type: 'string', description: 'Service name in Arabic or English' },
+    selectedTeeth: {
+      type: 'array',
+      items: { type: 'integer', minimum: 1, maximum: 99 },
+    },
+    serviceForm: {
+      type: 'object',
+      additionalProperties: { type: 'string' },
+    },
+    serviceDetails: {
+      type: 'object',
+      additionalProperties: { type: 'string' },
+    },
+  },
+};
+
 const createOrderParameters: AssistantToolParameters = {
   type: 'object',
   properties: {
@@ -45,13 +65,7 @@ const createOrderParameters: AssistantToolParameters = {
           properties: {
             services: {
               type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  serviceId: { type: 'string', description: 'Canonical service ID' },
-                  serviceName: { type: 'string', description: 'Service name in Arabic or English' },
-                },
-              },
+              items: orderServiceRowParameters,
             },
           },
         },
@@ -123,6 +137,25 @@ const searchOrdersParameters: AssistantToolParameters = {
   additionalProperties: false,
 };
 
+const updateOrderPayloadParameters: Record<string, unknown> = (() => {
+  const basePayload = (createOrderParameters.properties?.payload as Record<string, unknown> | undefined) ?? {
+    type: 'object',
+  };
+  const baseProperties =
+    (basePayload.properties as Record<string, Record<string, unknown>> | undefined) ?? {};
+  return {
+    ...basePayload,
+    properties: {
+      ...baseProperties,
+      servicesMode: {
+        type: 'string',
+        enum: ['add', 'replace'],
+        description: 'Defaults to add when omitted',
+      },
+    },
+  };
+})();
+
 const updateOrderParameters: AssistantToolParameters = {
   type: 'object',
   properties: {
@@ -131,9 +164,15 @@ const updateOrderParameters: AssistantToolParameters = {
       type: 'string',
       description: 'Patient name in Arabic or English to resolve a unique order when orderId is unknown',
     },
-    payload: createOrderParameters.properties?.payload ?? {
-      type: 'object',
+    doctorName: {
+      type: 'string',
+      description: 'Doctor name in Arabic or English for order disambiguation',
     },
+    clinicName: {
+      type: 'string',
+      description: 'Clinic name in Arabic or English for order disambiguation',
+    },
+    payload: updateOrderPayloadParameters,
   },
   additionalProperties: false,
 };
@@ -278,7 +317,7 @@ const ASSISTANT_TOOLS: AssistantToolDefinition[] = [
   createTool(
     'update_order',
     'Update an existing order',
-    '{"orderId"?: string, "patientName"?: string (use when a single order matches this patient), "payload": object containing only the order fields to change}',
+    '{"orderId"?: string, "patientName"?: string (use when a single order matches this patient), "servicesMode"?: "add"|"replace" (default "add"), "payload": object containing only the order fields to change}',
     'write',
     ['orders.update'],
     { domain: 'orders', action: 'update' },

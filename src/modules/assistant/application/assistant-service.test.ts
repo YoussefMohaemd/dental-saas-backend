@@ -48,16 +48,16 @@ describe('AssistantService', () => {
   it('guides bilingual entity resolution without rewriting names or notes', () => {
     const prompt = buildSystemPrompt(new Date('2026-01-01T00:00:00.000Z'), 'gemini');
 
-    expect(prompt).toContain('Update tools also accept the corresponding name field');
-    expect(prompt).toContain('Preserve user-provided entity names and free-form notes exactly');
-    expect(prompt).toContain('never invent ids');
+    expect(prompt).toContain('resolve names with search tools before write actions');
+    expect(prompt).toContain('Preserve user names and free text exactly as provided');
+    expect(prompt).toContain('Never invent ids');
   });
 
   it('instructs the planner to split independent user asks into multiple actions', () => {
     const prompt = buildSystemPrompt(new Date('2026-01-01T00:00:00.000Z'), 'gemini');
 
-    expect(prompt).toContain('When a user asks for multiple independent results');
-    expect(prompt).toContain('create one action per result');
+    expect(prompt).toContain('Worked example (Arabic)');
+    expect(prompt).toContain('Worked example (English)');
   });
 
   it('rejects create plans when create tools are disabled', async () => {
@@ -609,7 +609,7 @@ describe('AssistantService', () => {
       confirmationToken: pending.confirmationToken,
     });
 
-    expect(confirm.message).toContain('executed');
+    expect(confirm.message).toContain('updated successfully');
 
     await expect(
       service.confirmAction(principal(['staff']), {
@@ -1251,12 +1251,12 @@ describe('AssistantService', () => {
       content: 'هات كل الاوردرات بتاعت الدكتور دينا خالد وهاتلي الأوردر ديتيلز بتاع المريض طارق فتحي',
     });
 
-    expect(provider.completePlan).toHaveBeenCalledTimes(2);
+    expect(provider.completePlan).toHaveBeenCalledTimes(1);
     expect(response.result.type).toBe('text');
     if (response.result.type !== 'text') {
       throw new Error('Expected text result');
     }
-    expect(response.result.plannedActions).toBe(2);
+    expect(response.result.plannedActions).toBe(1);
   });
 
   it('keeps pending action confirmable after transient execution failure', async () => {

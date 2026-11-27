@@ -26,6 +26,7 @@ interface GeminiProviderOptions {
   model: string;
   timeoutMs: number;
   maxOutputTokens?: number;
+  thinkingBudget?: number;
   client?: GeminiClient;
 }
 
@@ -78,23 +79,14 @@ export class GeminiAssistantLlmProvider implements AssistantLlmProvider {
       const response = await Promise.race([
         this.client.models.generateContent({
           model: this.options.model,
-          contents: [
-            ...(request.history ?? []).map((message) => ({
-              role: message.role === 'assistant' ? 'model' : 'user',
-              parts: [{ text: message.content }],
-            })),
-            {
-              role: 'user',
-              parts: [{ text: request.userMessage }],
-            },
-          ],
+          contents: buildGeminiContents(request),
           config: {
             systemInstruction: request.systemPrompt,
             temperature: 0,
             thinkingConfig: {
-              thinkingBudget: 0,
+              thinkingBudget: this.options.thinkingBudget ?? 512,
             },
-            maxOutputTokens: this.options.maxOutputTokens ?? 450,
+            maxOutputTokens: this.options.maxOutputTokens ?? 1024,
             abortSignal: signal,
             ...(request.tools.length > 0
               ? {
@@ -169,6 +161,7 @@ function toGeminiFunctionDeclaration(
 function parseGeminiResponse(response: GenerateContentResponse): AssistantLlmCompletionResult {
   const functionCalls = response.functionCalls ?? [];
   const reply = response.text?.trim() ?? '';
+  const providerState = extractProviderState(response);
 
   if (!reply && functionCalls.length === 0) {
     throw new ApplicationError({
@@ -180,7 +173,7 @@ function parseGeminiResponse(response: GenerateContentResponse): AssistantLlmCom
   }
 
   if (functionCalls.length === 0) {
-    return parseGeminiTextPlan(reply);
+    return parseGeminiTextPlan(reply, providerState);
   }
 
   return {
@@ -202,10 +195,14 @@ function parseGeminiResponse(response: GenerateContentResponse): AssistantLlmCom
         dependsOn: [],
       };
     }),
+    ...(providerState !== undefined ? { providerState } : {}),
   };
 }
 
-function parseGeminiTextPlan(text: string): AssistantLlmCompletionResult {
+function parseGeminiTextPlan(
+  text: string,
+  providerState?: unknown,
+): AssistantLlmCompletionResult {
   let parsed: unknown;
   try {
     parsed = JSON.parse(text) as unknown;
@@ -213,6 +210,7 @@ function parseGeminiTextPlan(text: string): AssistantLlmCompletionResult {
     return {
       reply: text,
       actions: [],
+      ...(providerState !== undefined ? { providerState } : {}),
     };
   }
 
@@ -223,6 +221,7 @@ function parseGeminiTextPlan(text: string): AssistantLlmCompletionResult {
   return {
     reply: parsed.reply.trim(),
     actions: parsed.actions.map((action, index) => parseGeminiTextAction(action, index)),
+    ...(providerState !== undefined ? { providerState } : {}),
   };
 }
 
@@ -283,4 +282,67 @@ function getUpstreamStatus(error: unknown): number | undefined {
     (error as { status?: unknown; statusCode?: unknown }).status ??
     (error as { statusCode?: unknown }).statusCode;
   return typeof status === 'number' ? status : undefined;
+}
+
+function buildGeminiContents(
+  request: AssistantLlmCompletionRequest,
+): Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> {
+  const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = [
+    ...(request.history ?? []).map((message) => ({
+      role: message.role === 'assistant' ? ('model' as const) : ('user' as const),
+      parts: [{ text: message.content }],
+    })),
+  ];
+
+  for (const toolTurn of request.toolTurns ?? []) {
+    const replayedParts = toGeminiParts(toolTurn.providerState);
+    if (replayedParts.length > 0) {
+      contents.push({ role: 'model', parts: replayedParts });
+    } else if (toolTurn.calls.length > 0) {
+      contents.push({
+        role: 'model',
+        parts: toolTurn.calls.map((call) => ({
+          functionCall: { name: call.tool, args: call.arguments },
+        })),
+      });
+    }
+
+    if (toolTurn.results.length > 0) {
+      contents.push({
+        role: 'user',
+        parts: toolTurn.results.map((result) => ({
+          functionResponse: {
+            name: result.tool,
+            response: {
+              actionId: result.actionId,
+              ok: result.ok,
+              payload: result.payload,
+            },
+          },
+        })),
+      });
+    }
+  }
+
+  contents.push({
+    role: 'user',
+    parts: [{ text: request.userMessage }],
+  });
+  return contents;
+}
+
+function toGeminiParts(value: unknown): Array<Record<string, unknown>> {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter(
+    (part): part is Record<string, unknown> =>
+      part !== null && typeof part === 'object' && !Array.isArray(part),
+  );
+}
+
+function extractProviderState(response: GenerateContentResponse): unknown {
+  const candidates = (response as unknown as { candidates?: Array<{ content?: { parts?: unknown } }> })
+    .candidates;
+  return candidates?.[0]?.content?.parts;
 }

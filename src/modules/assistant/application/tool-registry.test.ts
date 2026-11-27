@@ -65,4 +65,17 @@ describe('buildAssistantToolRegistry', () => {
       }),
     );
   });
+
+  it('exposes selectedTeeth in update_order service rows', () => {
+    const updateOrder = buildAssistantToolRegistry().get('update_order');
+    const payload = updateOrder.parameters?.properties?.payload;
+    const services =
+      payload && 'properties' in payload
+        ? (payload.properties as { creationData?: { properties?: { services?: { items?: { properties?: Record<string, unknown> } } } } }).creationData
+        : undefined;
+    const serviceProperties = services?.properties?.services?.items?.properties;
+
+    expect(serviceProperties).toBeDefined();
+    expect(serviceProperties).toHaveProperty('selectedTeeth');
+  });
 });

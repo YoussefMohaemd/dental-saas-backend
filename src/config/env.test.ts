@@ -5,6 +5,7 @@ const TRACKED_ENV_KEYS = [
   'AI_ASSISTANT_MAX_OUTPUT_TOKENS',
   'AI_ASSISTANT_PROVIDER',
   'AI_ASSISTANT_GEMINI_MODEL',
+  'AI_ASSISTANT_GEMINI_THINKING_BUDGET',
   'CLOUDFLARE_ACCOUNT_ID',
   'CLOUDFLARE_AI_API_TOKEN',
   'STT_PROVIDER',
@@ -50,7 +51,8 @@ describe('env defaults', () => {
     const { env } = await import('./env.js');
 
     expect(env.AI_ASSISTANT_TIMEOUT_MS).toBe(15_000);
-    expect(env.AI_ASSISTANT_MAX_OUTPUT_TOKENS).toBe(450);
+    expect(env.AI_ASSISTANT_MAX_OUTPUT_TOKENS).toBe(1024);
+    expect(env.AI_ASSISTANT_GEMINI_THINKING_BUDGET).toBe(512);
   });
 
   it('applies stt defaults with supported gemini stt model', async () => {
