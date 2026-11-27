@@ -5,6 +5,8 @@ import {
   APPLICATION_ERROR_CODES,
   ApplicationError,
 } from '../../../shared/application/errors/application-error';
+import { fileLog, generateCorrelationId } from '../../../config/file-logger';
+import { redactText, type AssistantLlmLogService } from './assistant-llm-log-service';
 import { ActionPlanner } from './action-planner';
 import { formatExecutionsAsMarkdown } from './assistant-result-formatter';
 import {
@@ -40,7 +42,6 @@ import {
 import { MockAssistantLlmProvider } from '../infrastructure/providers/mock-llm-provider';
 import { type AssistantPlanAction } from '../domain/assistant.types';
 import { type DataVisibilityScope } from '../../../shared/application/contracts/data-scope';
-import { type AssistantLlmLogService } from './assistant-llm-log-service';
 import { type AssistantLlmCallRecord } from './assistant-repositories';
 import { verifyReply, type AssistantVerificationResult } from './response-verifier';
 import { type OrdersService } from '../../orders/application/orders-service';
@@ -142,9 +143,10 @@ export class AssistantService {
     providerReply?: AssistantLlmCompletionResult;
     createToolsEnabled?: boolean;
     approvedAnswer?: { question: string; answer: string } | undefined;
+    requestSink?: AssistantLlmCompletionRequest[];
   }): AssistantService {
     const provider = params?.providerReply
-      ? new DeterministicTestProvider(params.providerReply)
+      ? new DeterministicTestProvider(params.providerReply, params.requestSink)
       : new MockAssistantLlmProvider();
     const conversationRepository = new InMemoryAssistantConversationRepository();
     const pendingActionRepository = new InMemoryAssistantPendingActionRepository();
@@ -363,6 +365,8 @@ export class AssistantService {
     input: {
       conversationId: string;
       content: string;
+      languageHint?: 'ar' | 'en';
+      corr?: string;
     },
   ): Promise<{
     conversationId: string;
@@ -370,6 +374,8 @@ export class AssistantService {
     result: AssistantMessageResult;
   }> {
     const content = input.content.trim();
+    const languageHint = input.languageHint ?? 'ar';
+    const corr = input.corr ?? generateCorrelationId();
     if (content.length === 0) {
       throw new ApplicationError({
         message: 'Message content is required',
@@ -406,6 +412,7 @@ export class AssistantService {
       text: content,
       resultType: 'text',
     });
+    fileLog('INFO', `user message: ${redactText(content)} languageHint=${languageHint} corr=${corr}`);
     await this.dependencies.auditService.recordEvent({
       tenantId: principal.tenantId,
       userId: principal.userId,
@@ -476,30 +483,44 @@ export class AssistantService {
         {
           completeRound: async ({ content: userMessageText, history: roundHistory, toolTurns, round }) => {
             const startedAt = Date.now();
+            fileLog('INFO', `planning round ${round} started corr=${corr}`);
             try {
               const completion = await this.completePlanWithFallback(
                 userMessageText,
                 roundHistory,
+                languageHint,
                 toolTurns,
                 round === 1,
+              );
+              fileLog(
+                'INFO',
+                `planning round ${round} chose ${completion.actions.length} action(s): ${completion.actions
+                  .map((action) => action.tool)
+                  .join(', ') || 'none'} corr=${corr}`,
               );
               await this.recordLlmCall({
                 principal,
                 conversationId: input.conversationId,
                 messageId: userMessage.id,
                 startedAt,
-                languageHint: detectLanguageHint(content),
+                languageHint,
                 plan: completion.actions,
                 toolResults: [],
               });
               return completion;
             } catch (error) {
+              fileLog(
+                'ERROR',
+                `planning round ${round} failed: ${
+                  error instanceof Error ? redactText(error.message) : String(error)
+                } corr=${corr}`,
+              );
               await this.recordLlmCall({
                 principal,
                 conversationId: input.conversationId,
                 messageId: userMessage.id,
                 startedAt,
-                languageHint: detectLanguageHint(content),
+                languageHint,
                 plan: [],
                 toolResults: [],
                 error,
@@ -629,6 +650,23 @@ export class AssistantService {
       },
     });
 
+    for (const execution of executions) {
+      if (execution.status === 'failed') {
+        fileLog('ERROR', `tool ${execution.tool} failed: ${execution.error ?? 'unknown error'} corr=${corr}`);
+      } else {
+        fileLog('INFO', `tool ${execution.tool} executed successfully corr=${corr}`);
+      }
+    }
+    if (pendingActions.length > 0) {
+      fileLog(
+        'INFO',
+        `created ${pendingActions.length} pending draft(s) awaiting confirmation: ${pendingActions
+          .map((action) => action.tool)
+          .join(', ')} corr=${corr}`,
+      );
+    }
+    fileLog('INFO', `assistant message handled: type=${result.type} corr=${corr}`);
+
     return {
       conversationId: input.conversationId,
       messageId: assistantMessage.id,
@@ -641,7 +679,7 @@ export class AssistantService {
     conversationId: string;
     messageId: string;
     startedAt: number;
-    languageHint: 'ar' | 'en' | 'mixed';
+    languageHint: 'ar' | 'en';
     plan: AssistantPlanAction[];
     toolResults: AssistantActionExecutionSummary[];
     error?: unknown;
@@ -686,6 +724,7 @@ export class AssistantService {
   private async completePlan(
     content: string,
     history: AssistantLlmCompletionRequest['history'],
+    languageHint: 'ar' | 'en',
     toolTurns?: AssistantLlmCompletionRequest['toolTurns'],
   ): Promise<AssistantLlmCompletionResult> {
     const request: AssistantLlmCompletionRequest = {
@@ -694,7 +733,7 @@ export class AssistantService {
       ...(toolTurns ? { toolTurns } : {}),
       systemPrompt: buildSystemPrompt(new Date(), this.dependencies.provider.name),
       tools: this.dependencies.toolRegistry.list(),
-      languageHint: detectLanguageHint(content),
+      languageHint,
     };
 
     try {
@@ -710,14 +749,19 @@ export class AssistantService {
           });
         } catch (retryError) {
           if (hasHistory && shouldRetryWithoutHistory(retryError)) {
-            return this.completePlanWithoutHistory(content, request.systemPrompt, request.tools);
+            return this.completePlanWithoutHistory(
+              content,
+              request.systemPrompt,
+              request.tools,
+              languageHint,
+            );
           }
           throw retryError;
         }
       }
 
       if (hasHistory && shouldRetryWithoutHistory(error)) {
-        return this.completePlanWithoutHistory(content, request.systemPrompt, request.tools);
+        return this.completePlanWithoutHistory(content, request.systemPrompt, request.tools, languageHint);
       }
       throw error;
     }
@@ -745,11 +789,12 @@ export class AssistantService {
   private async completePlanWithFallback(
     content: string,
     history: AssistantLlmCompletionRequest['history'],
+    languageHint: 'ar' | 'en',
     toolTurns?: AssistantLlmCompletionRequest['toolTurns'],
     enableCatalogFallback = true,
   ): Promise<AssistantLlmCompletionResult> {
     try {
-      return await this.completePlan(content, history, toolTurns);
+      return await this.completePlan(content, history, languageHint, toolTurns);
     } catch (error) {
       const fallbackActions = buildCatalogFallbackActions(content);
       if (
@@ -758,7 +803,7 @@ export class AssistantService {
         (isRateLimitError(error) || isTimeoutError(error))
       ) {
         return {
-          reply: buildCatalogFallbackReply(detectLanguageHint(content)),
+          reply: buildCatalogFallbackReply(languageHint),
           actions: fallbackActions,
         };
       }
@@ -770,13 +815,14 @@ export class AssistantService {
     content: string,
     systemPrompt: string,
     tools: AssistantLlmCompletionRequest['tools'],
+    languageHint: 'ar' | 'en',
   ): Promise<AssistantLlmCompletionResult> {
     const requestWithoutHistory: AssistantLlmCompletionRequest = {
       userMessage: content,
       history: [],
       systemPrompt,
       tools,
-      languageHint: detectLanguageHint(content),
+      languageHint,
     };
 
     try {
@@ -798,6 +844,7 @@ export class AssistantService {
     input: {
       actionId: string;
       confirmationToken: string;
+      corr?: string;
     },
   ): Promise<{
     actionId: string;
@@ -805,14 +852,17 @@ export class AssistantService {
     status: 'confirmed';
     message: string;
   }> {
+    const corr = input.corr ?? generateCorrelationId();
     const confirmedAction = await this.dependencies.confirmationService.confirmPendingAction({
       actionId: input.actionId,
       tenantId: principal.tenantId,
       userId: principal.userId,
       confirmationToken: input.confirmationToken,
     });
+    fileLog('INFO', `action ${confirmedAction.actionId} (${confirmedAction.toolName}) confirmed by user corr=${corr}`);
 
     if (!this.dependencies.createToolsEnabled && confirmedAction.toolName.startsWith('create_')) {
+      fileLog('ERROR', `action ${confirmedAction.actionId} rejected: create tools disabled corr=${corr}`);
       throw new ApplicationError({
         message: 'Assistant create tools are disabled',
         statusCode: 403,
@@ -830,6 +880,10 @@ export class AssistantService {
         tool.capabilityMatchMode,
       );
     } catch (error) {
+      fileLog(
+        'ERROR',
+        `action ${confirmedAction.actionId} (${confirmedAction.toolName}) permission denied corr=${corr}`,
+      );
       await this.dependencies.auditService.recordEvent({
         tenantId: principal.tenantId,
         userId: principal.userId,
@@ -861,7 +915,17 @@ export class AssistantService {
           tenantId: principal.tenantId,
         },
       });
+      fileLog(
+        'INFO',
+        `action ${confirmedAction.actionId} (${confirmedAction.toolName}) executed successfully corr=${corr}`,
+      );
     } catch (error) {
+      fileLog(
+        'ERROR',
+        `action ${confirmedAction.actionId} (${confirmedAction.toolName}) execution failed: ${
+          error instanceof Error ? redactText(error.message) : String(error)
+        } corr=${corr}`,
+      );
       await this.dependencies.confirmationService.releasePendingAction({
         actionId: confirmedAction.actionId,
         tenantId: principal.tenantId,
@@ -934,9 +998,13 @@ export class AssistantService {
 class DeterministicTestProvider implements AssistantLlmProvider {
   public readonly name = 'mock' as const;
 
-  public constructor(private readonly reply: AssistantLlmCompletionResult) {}
+  public constructor(
+    private readonly reply: AssistantLlmCompletionResult,
+    private readonly requestSink?: AssistantLlmCompletionRequest[],
+  ) {}
 
-  public completePlan(): Promise<AssistantLlmCompletionResult> {
+  public completePlan(request: AssistantLlmCompletionRequest): Promise<AssistantLlmCompletionResult> {
+    this.requestSink?.push(request);
     return Promise.resolve(this.reply);
   }
 }
@@ -1111,24 +1179,11 @@ function buildCatalogFallbackActions(content: string): AssistantPlanAction[] {
   return actions;
 }
 
-function buildCatalogFallbackReply(languageHint: 'ar' | 'en' | 'mixed'): string {
+function buildCatalogFallbackReply(languageHint: 'ar' | 'en'): string {
   if (languageHint === 'ar') {
     return 'المساعد مشغول حاليًا، لذلك جلبت بيانات الكتالوج مباشرةً.';
   }
-  if (languageHint === 'mixed') {
-    return 'The assistant is currently busy، لذلك جلبت بيانات الكتالوج مباشرةً.';
-  }
   return 'The assistant is currently busy, so I fetched the catalog data directly.';
-}
-
-function detectLanguageHint(content: string): 'ar' | 'en' | 'mixed' {
-  const hasArabic = /[\u0600-\u06FF]/u.test(content);
-  const hasEnglish = /[A-Za-z]/u.test(content);
-  if (hasArabic && hasEnglish) {
-    return 'mixed';
-  }
-
-  return hasArabic ? 'ar' : 'en';
 }
 
 const HISTORY_MAX_MESSAGES = 10;
@@ -1147,12 +1202,13 @@ export function buildSystemPrompt(now: Date, provider: AssistantLlmProvider['nam
   return [
     `Current date/time (UTC): ${now.toISOString()}. Resolve relative dates from this timestamp.`,
     'Role: You are Dental SaaS assistant for dental lab operations.',
-    'Language: reply in the same language as the user (Arabic, English, or mixed).',
+    'Language: reply strictly in the language given by languageHint (ar or en). Do not mix languages or auto-detect.',
     'Core rule: resolve names with search tools before write actions. If more than one record matches, ask the user to choose and return no write action.',
     'Never claim a write already happened. Write actions are drafts and require explicit confirmation.',
     'Never execute delete/remove/drop/truncate operations.',
     'Preserve user names and free text exactly as provided.',
     'Never invent ids, prices, orders, patients, doctors, clinics, or services.',
+    'Order creation is not supported: there is no create_order tool. If the user asks to create/add a new order (e.g. "create order", "اعمل أوردر", "اضافة طلب"), reply clearly that order creation is unavailable and offer to search an existing order or update one instead, and return empty actions.',
     'For update_order services, servicesMode defaults to "add" when omitted; use "replace" only when the caller explicitly intends full replacement.',
     'Worked example (Arabic): user says "عدّل أوردر سيف وضيف FMB على سنة 25" → first search_orders by patientName, then update_order with orderId and payload.creationData.services.',
     'Worked example (English): user says "Show overdue orders for Omar Khalil" → use search_orders with doctorName and overdue=true.',

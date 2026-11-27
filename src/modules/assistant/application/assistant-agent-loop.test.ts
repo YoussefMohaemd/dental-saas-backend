@@ -24,10 +24,13 @@ const principal = {
 
 describe('runAgentLoop', () => {
   it('uses exactly one model call for simple read requests', async () => {
-    const completeRound = vi.fn().mockResolvedValue({
-      reply: 'Done',
-      actions: [{ id: 'a1', tool: 'search_orders', arguments: { overdue: true }, dependsOn: [] }],
-    });
+    const completeRound = vi
+      .fn()
+      .mockResolvedValueOnce({
+        reply: 'Done',
+        actions: [{ id: 'a1', tool: 'search_orders', arguments: { overdue: true }, dependsOn: [] }],
+      })
+      .mockResolvedValueOnce({ reply: 'Done', actions: [] });
     const result = await runAgentLoop(
       {
         content: 'show overdue orders',
@@ -49,9 +52,9 @@ describe('runAgentLoop', () => {
       },
     );
 
-    expect(completeRound).toHaveBeenCalledTimes(1);
+    expect(completeRound).toHaveBeenCalledTimes(2);
     expect(result.pendingDrafts).toHaveLength(0);
-    expect(result.rounds).toBe(1);
+    expect(result.rounds).toBe(2);
   });
 
   it('for write intent, executes read then drafts write on next round', async () => {
@@ -106,6 +109,53 @@ describe('runAgentLoop', () => {
     expect(result.pendingDrafts[0]?.tool).toBe('update_order');
   });
 
+  it('stops when the model repeats an already successful read action', async () => {
+    const completeRound = vi.fn().mockResolvedValue({
+      reply: 'Assistant planned tool execution.',
+      actions: [
+        {
+          id: 'tool-1',
+          tool: 'get_order_details',
+          arguments: { patientName: 'seif' },
+          dependsOn: [],
+        },
+      ],
+    });
+    const executeReadActions = vi.fn().mockResolvedValue([
+      {
+        actionId: 'tool-1',
+        tool: 'get_order_details',
+        status: 'executed',
+        result: { orderNumber: 'AI-463233', patientName: 'seif' },
+      },
+    ]);
+
+    const result = await runAgentLoop(
+      {
+        content: 'show the order for patient seif',
+        history: [],
+        principal,
+        maxRounds: 4,
+      },
+      {
+        completeRound,
+        actionPlanner: new ActionPlanner({ maxActionsPerMessage: 8, maxPlanningRounds: 4 }),
+        toolRegistry: buildAssistantToolRegistry(),
+        permissionGuard: new PermissionGuard(),
+        actionExecutor: {
+          executeReadActions,
+          validateWriteActionDraft: vi.fn(),
+        } as never,
+      },
+    );
+
+    expect(completeRound).toHaveBeenCalledTimes(2);
+    expect(executeReadActions).toHaveBeenCalledTimes(1);
+    expect(result.reply).toBe('Assistant planned tool execution.');
+    expect(result.executions).toHaveLength(1);
+    expect(result.rounds).toBe(2);
+  });
+
   it('stops when max rounds are reached', async () => {
     const result = await runAgentLoop(
       {
@@ -124,7 +174,12 @@ describe('runAgentLoop', () => {
         permissionGuard: new PermissionGuard(),
         actionExecutor: {
           executeReadActions: vi.fn().mockResolvedValue([
-            { actionId: 'a1', tool: 'search_orders', status: 'executed', result: { items: [] } },
+            {
+              actionId: 'a1',
+              tool: 'search_orders',
+              status: 'failed',
+              error: 'temporary failure',
+            },
           ]),
           validateWriteActionDraft: vi.fn(),
         } as never,

@@ -23,6 +23,7 @@ export const assistantListConversationsQuerySchema = z
 export const assistantMessageBodySchema = z
   .object({
     content: z.string().trim().min(1).max(4_000),
+    languageHint: z.enum(['ar', 'en']).optional(),
   })
   .strict();
 
@@ -58,7 +59,7 @@ export const assistantLookupKindParamSchema = z.object({
 
 export const assistantTranscribeQuerySchema = z
   .object({
-    language: z.enum(['auto', 'ar', 'en', 'mixed']).optional(),
+    language: z.enum(['ar', 'en']).optional(),
   })
   .strict();
 

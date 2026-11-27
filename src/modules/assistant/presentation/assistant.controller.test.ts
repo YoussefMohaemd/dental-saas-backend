@@ -14,7 +14,7 @@ describe('AssistantController.transcribe', () => {
     );
 
     const req = createRequest({
-      query: { language: 'mixed' },
+      query: { language: 'en' },
       headers: {
         'content-type': 'audio/webm',
       },
@@ -26,7 +26,7 @@ describe('AssistantController.transcribe', () => {
     expect(transcribe).toHaveBeenCalledWith({
       audio: req.body,
       mimeType: 'audio/webm',
-      language: 'mixed',
+      language: 'en',
       scope: {
         tenantId: expect.any(Types.ObjectId),
         userId: expect.any(Types.ObjectId),
@@ -87,6 +87,57 @@ describe('AssistantController.transcribe', () => {
       name: 'ZodError',
     });
     expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it('rejects auto/mixed language query since selection is manual only', async () => {
+    const transcribe = vi.fn().mockResolvedValue({ text: 'ok', provider: 'groq' });
+    const controller = new AssistantController(
+      {} as never,
+      undefined,
+      { transcribe } as never,
+    );
+    const req = createRequest({
+      query: { language: 'mixed' },
+      headers: {
+        'content-type': 'audio/webm',
+      },
+    });
+    const res = createResponse();
+
+    await expect(controller.transcribe(req, res)).rejects.toMatchObject({
+      name: 'ZodError',
+    });
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it('defaults to ar when neither query nor header provide a language hint', async () => {
+    const transcribe = vi.fn().mockResolvedValue({ text: 'ok', provider: 'groq' });
+    const controller = new AssistantController(
+      {} as never,
+      undefined,
+      { transcribe } as never,
+    );
+    const req = createRequest({
+      query: {},
+      headers: {
+        'content-type': 'audio/webm',
+      },
+    });
+    const res = createResponse();
+
+    await controller.transcribe(req, res);
+
+    expect(transcribe).toHaveBeenCalledWith({
+      audio: req.body,
+      mimeType: 'audio/webm',
+      language: 'ar',
+      scope: {
+        tenantId: expect.any(Types.ObjectId),
+        userId: expect.any(Types.ObjectId),
+        roles: ['admin'],
+        isAdmin: true,
+      },
+    });
   });
 });
 

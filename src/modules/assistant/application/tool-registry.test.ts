@@ -35,18 +35,27 @@ describe('buildAssistantToolRegistry', () => {
     expect(getOrderDetails.argumentsHint).toContain('order number');
   });
 
+  it('never exposes a create_order tool regardless of create tools flag', () => {
+    const registryWithCreateTools = buildAssistantToolRegistry({ createToolsEnabled: true });
+    const registryWithoutCreateTools = buildAssistantToolRegistry({ createToolsEnabled: false });
+
+    expect(registryWithCreateTools.list().some((tool) => tool.name === 'create_order')).toBe(
+      false,
+    );
+    expect(() => registryWithCreateTools.get('create_order')).toThrow('Unknown assistant tool');
+    expect(() => registryWithoutCreateTools.get('create_order')).toThrow('Unknown assistant tool');
+  });
+
   it('omits create tools when create tools are disabled', () => {
     const registry = buildAssistantToolRegistry({ createToolsEnabled: false });
 
-    expect(registry.list().some((tool) => tool.name === 'create_order')).toBe(false);
     expect(registry.list().some((tool) => tool.name === 'create_patient')).toBe(false);
-    expect(() => registry.get('create_order')).toThrow('Unknown assistant tool');
   });
 
   it('exposes schemas for bilingual entity and service resolution', () => {
     const registry = buildAssistantToolRegistry();
 
-    expect(registry.get('create_order').parameters).toEqual(
+    expect(registry.get('update_order').parameters).toEqual(
       expect.objectContaining({
         type: 'object',
         properties: expect.objectContaining({

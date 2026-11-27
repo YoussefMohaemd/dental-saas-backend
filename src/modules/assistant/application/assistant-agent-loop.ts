@@ -44,7 +44,7 @@ export async function runAgentLoop(
   const executions: AssistantActionExecutionSummary[] = [];
   const pendingDrafts: AssistantPlanAction[] = [];
   const calls: Array<{ round: number; plan: AssistantPlanAction[]; latencyMs: number }> = [];
-  const writeIntent = hasWriteIntent(input.content);
+  const successfulReadFingerprints = new Set<string>();
   let lastReply = '';
 
   for (let round = 1; round <= input.maxRounds; round += 1) {
@@ -84,6 +84,17 @@ export async function runAgentLoop(
       throw new Error('Only one write action is allowed per assistant message');
     }
 
+    const readActions = normalizedActions.filter(
+      (action) => toolByActionId.get(action.id)?.operationType === 'read',
+    );
+    if (
+      readActions.length === normalizedActions.length &&
+      readActions.length > 0 &&
+      readActions.every((action) => successfulReadFingerprints.has(actionFingerprint(action)))
+    ) {
+      return { reply: lastReply, executions, pendingDrafts, rounds: round, calls };
+    }
+
     const roundExecutions = await deps.actionExecutor.executeReadActions(
       normalizedActions,
       toolByActionId,
@@ -93,6 +104,14 @@ export async function runAgentLoop(
       },
     );
     executions.push(...roundExecutions);
+    for (const execution of roundExecutions) {
+      if (execution.status === 'executed') {
+        const action = normalizedActions.find((candidate) => candidate.id === execution.actionId);
+        if (action) {
+          successfulReadFingerprints.add(actionFingerprint(action));
+        }
+      }
+    }
 
     const [writeAction] = writeActions;
     if (writeAction) {
@@ -112,10 +131,6 @@ export async function runAgentLoop(
     }
 
     if (normalizedActions.length === 0) {
-      return { reply: lastReply, executions, pendingDrafts, rounds: round, calls };
-    }
-
-    if (!writeIntent) {
       return { reply: lastReply, executions, pendingDrafts, rounds: round, calls };
     }
 
@@ -145,13 +160,6 @@ export async function runAgentLoop(
   };
 }
 
-export function hasWriteIntent(content: string): boolean {
-  return (
-    /(update|edit|change|add|create)/iu.test(content) ||
-    /(عدل|غير|ضيف|اضف|أضف|حدث|انشئ|أنشئ)/u.test(content)
-  );
-}
-
 function normalizeModelToolArguments(value: Record<string, unknown>): Record<string, unknown> {
   if (!('dependsOn' in value)) {
     return value;
@@ -160,4 +168,22 @@ function normalizeModelToolArguments(value: Record<string, unknown>): Record<str
   const normalized = { ...value };
   delete normalized.dependsOn;
   return normalized;
+}
+
+function actionFingerprint(action: AssistantPlanAction): string {
+  return JSON.stringify([action.tool, sortValue(action.arguments)]);
+}
+
+function sortValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortValue);
+  }
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, item]) => [key, sortValue(item)]),
+  );
 }

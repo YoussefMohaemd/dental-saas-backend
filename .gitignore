@@ -4,6 +4,7 @@ dist
 .env
 /docs
 /.superpowers
+/logs
 
 # STT evaluation: local recordings, manifests, and generated reports stay local
 scripts/stt-eval/audio/

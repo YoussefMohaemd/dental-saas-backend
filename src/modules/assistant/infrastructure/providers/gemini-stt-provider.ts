@@ -120,9 +120,8 @@ export class GeminiSttProvider implements SpeechToTextProvider {
 }
 
 function buildTranscriptionPrompt(languageHint: SttRequest['language']): string {
-  const hintInstruction =
-    languageHint && languageHint !== 'auto' ? ` Primary language hint is "${languageHint}".` : '';
-  return `Transcribe this audio exactly. Keep Arabic and English words as spoken without translation.${hintInstruction} Return strict JSON only in this shape: {"text":"<transcript>","language":"<detected language>"}.`;
+  const resolvedLanguage = languageHint === 'en' ? 'en' : 'ar';
+  return `Transcribe this audio exactly. Keep Arabic and English words as spoken without translation. Primary language hint is "${resolvedLanguage}". Return strict JSON only in this shape: {"text":"<transcript>","language":"<detected language>"}.`;
 }
 
 function parseGeminiTranscription(text: string): SttResult {

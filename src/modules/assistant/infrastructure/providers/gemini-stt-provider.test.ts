@@ -16,7 +16,7 @@ describe('GeminiSttProvider', () => {
     const result = await provider.transcribe({
       audio: Buffer.from('audio'),
       mimeType: 'audio/webm',
-      language: 'mixed',
+      language: 'ar',
       vocabulary: [],
     });
 
@@ -31,10 +31,10 @@ describe('GeminiSttProvider', () => {
     expect(request.contents[0]?.parts[0]?.text).toContain('Return strict JSON');
     expect(request.contents[0]?.parts[0]?.text).toContain('"text"');
     expect(request.contents[0]?.parts[0]?.text).toContain('"language"');
-    expect(request.contents[0]?.parts[0]?.text).toContain('"mixed"');
+    expect(request.contents[0]?.parts[0]?.text).toContain('Primary language hint is "ar"');
   });
 
-  it('does not add a language hint for auto mode', async () => {
+  it('always includes an explicit language hint, defaulting to ar for unknown values', async () => {
     const generateContent = vi.fn().mockResolvedValue({
       text: '{"text":"hello","language":"en"}',
     });
@@ -47,13 +47,13 @@ describe('GeminiSttProvider', () => {
     await provider.transcribe({
       audio: Buffer.from('audio'),
       mimeType: 'audio/webm',
-      language: 'auto',
+      language: 'en',
       vocabulary: [],
     });
 
     const request = generateContent.mock.calls[0]?.[0] as {
       contents: Array<{ parts: Array<{ text?: string }> }>;
     };
-    expect(request.contents[0]?.parts[0]?.text).not.toContain('Primary language hint');
+    expect(request.contents[0]?.parts[0]?.text).toContain('Primary language hint is "en"');
   });
 });

@@ -96,11 +96,7 @@ function buildDeepgramUrl(model: string, language: SttRequest['language']): stri
     punctuate: 'true',
   });
 
-  if (language === 'ar' || language === 'en') {
-    params.set('language', language);
-  } else {
-    params.set('detect_language', 'true');
-  }
+  params.set('language', language === 'en' ? 'en' : 'ar');
 
   return `https://api.deepgram.com/v1/listen?${params.toString()}`;
 }

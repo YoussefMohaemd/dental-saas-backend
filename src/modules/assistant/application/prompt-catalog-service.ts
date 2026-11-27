@@ -105,16 +105,6 @@ const PROMPT_SUGGESTIONS: AssistantPromptSuggestion[] = [
     resultType: 'table',
     enabled: false,
   },
-  {
-    id: 'assistant-create-order',
-    title: 'Create order draft',
-    description: 'Prepare an order draft for confirmation',
-    category: 'orders',
-    template: 'Create a new order draft for patient {{patientName}} with restoration {{restorationType}}.',
-    requiredCapabilities: ['orders.create'],
-    resultType: 'confirmation',
-    enabled: true,
-  },
 ];
 
 export class PromptCatalogService {

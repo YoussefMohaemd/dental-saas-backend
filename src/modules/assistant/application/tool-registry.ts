@@ -29,7 +29,7 @@ const orderServiceRowParameters: Record<string, unknown> = {
   },
 };
 
-const createOrderParameters: AssistantToolParameters = {
+const orderPayloadParameters: AssistantToolParameters = {
   type: 'object',
   properties: {
     payload: {
@@ -138,7 +138,7 @@ const searchOrdersParameters: AssistantToolParameters = {
 };
 
 const updateOrderPayloadParameters: Record<string, unknown> = (() => {
-  const basePayload = (createOrderParameters.properties?.payload as Record<string, unknown> | undefined) ?? {
+  const basePayload = (orderPayloadParameters.properties?.payload as Record<string, unknown> | undefined) ?? {
     type: 'object',
   };
   const baseProperties =
@@ -300,19 +300,10 @@ const ASSISTANT_TOOLS: AssistantToolDefinition[] = [
   createTool(
     'get_order_details',
     'Get order details by order ID, order number, or a patient name when it identifies a unique order; use search_orders when multiple orders match',
-    '{"orderId": string (order ID, order number, or patient name for one unique order; transliteration is supported)}',
+    '{"orderId"?: string, "patientName"?: string (use when one unique order matches the patient; transliteration is supported)}',
     'read',
     ['orders.read'],
     { domain: 'orders', action: 'details' },
-  ),
-  createTool(
-    'create_order',
-    'Create a new order draft',
-    '{"payload": object containing order fields}',
-    'write',
-    ['orders.create'],
-    { domain: 'orders', action: 'create' },
-    createOrderParameters,
   ),
   createTool(
     'update_order',

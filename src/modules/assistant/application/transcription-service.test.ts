@@ -91,7 +91,7 @@ describe('TranscriptionService', () => {
     });
   });
 
-  it('routes mixed hint directly to gemini primary path', async () => {
+  it('uses the selected language without provider auto-detection', async () => {
     const primaryTranscribe = vi
       .fn<(input: SttRequest) => Promise<SttResult>>()
       .mockResolvedValue({ text: 'should not run first' });
@@ -105,13 +105,13 @@ describe('TranscriptionService', () => {
     });
 
     await expect(
-      service.transcribe({ audio, mimeType: 'audio/webm', language: 'mixed' }),
+      service.transcribe({ audio, mimeType: 'audio/webm', language: 'ar' }),
     ).resolves.toEqual({
-      provider: 'gemini',
-      text: 'mixed output from gemini',
+      provider: 'groq',
+      text: 'should not run first',
     });
-    expect(fallbackTranscribe).toHaveBeenCalledTimes(1);
-    expect(primaryTranscribe).not.toHaveBeenCalled();
+    expect(primaryTranscribe).toHaveBeenCalledTimes(1);
+    expect(fallbackTranscribe).not.toHaveBeenCalled();
   });
 
   it('does not fallback for unsupported mime type', async () => {
@@ -181,11 +181,11 @@ describe('TranscriptionService', () => {
 
     await expect(service.transcribe({ audio, mimeType: 'audio/webm' })).resolves.toEqual({
       provider: 'groq',
-      text: '',
+      text: 'Thanks for watching',
     });
   });
 
-  it('does not remove Arabic diacritics in final transcript', async () => {
+  it('returns the provider transcript without changing its spacing or diacritics', async () => {
     const service = new TranscriptionService({
       primary: provider('groq', () => Promise.resolve({
         text: 'السَّلامُ   عليكم',
@@ -195,7 +195,7 @@ describe('TranscriptionService', () => {
 
     await expect(service.transcribe({ audio, mimeType: 'audio/webm' })).resolves.toEqual({
       provider: 'groq',
-      text: 'السَّلامُ عليكم',
+      text: 'السَّلامُ   عليكم',
     });
   });
 
@@ -213,7 +213,7 @@ describe('TranscriptionService', () => {
     });
   });
 
-  it('forwards the default auto language and empty vocabulary to the primary provider', async () => {
+  it('forwards the default Arabic language and empty vocabulary to the primary provider', async () => {
     const primaryTranscribe = vi
       .fn<(input: SttRequest) => Promise<SttResult>>()
       .mockResolvedValue({ text: 'ok' });
@@ -227,7 +227,7 @@ describe('TranscriptionService', () => {
     expect(primaryTranscribe).toHaveBeenCalledWith({
       audio,
       mimeType: 'audio/webm',
-      language: 'auto',
+      language: 'ar',
       vocabulary: [],
       signal: expect.any(AbortSignal),
     });
@@ -278,7 +278,7 @@ describe('TranscriptionService', () => {
     };
     const entityCorrector = {
       correct: vi.fn().mockReturnValue({
-        text: 'book with Ahmed',
+        text: 'book with ahmedd',
         ambiguities: [
           {
             kind: 'doctor',
@@ -311,7 +311,7 @@ describe('TranscriptionService', () => {
       service.transcribe({ audio, mimeType: 'audio/webm', scope }),
     ).resolves.toEqual({
       provider: 'groq',
-      text: 'book with Ahmed',
+      text: 'book with ahmedd',
       ambiguities: [
         {
           kind: 'doctor',
@@ -360,7 +360,7 @@ describe('TranscriptionService', () => {
     expect(primaryTranscribe).toHaveBeenCalledWith({
       audio,
       mimeType: 'audio/webm',
-      language: 'auto',
+      language: 'ar',
       vocabulary: ['crown', 'Dr Ahmed'],
       signal: expect.any(AbortSignal),
     });

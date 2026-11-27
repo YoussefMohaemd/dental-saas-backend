@@ -8,10 +8,10 @@ import { sendCreated, sendOk } from '../../../shared/presentation/http/api-respo
 import { getAuthenticatedDataScope } from '../../../shared/presentation/http/http-utils';
 import { ensureObjectId } from '../../../shared/presentation/http/http-utils';
 import { type RequestWithContext } from '../../../shared/presentation/http/request-context';
+import { fileLog, formatNewRequestBanner, generateCorrelationId } from '../../../config/file-logger';
 import { type AssistantService } from '../application/assistant-service';
 import { type AssistantAdminService } from '../application/assistant-admin-service';
 import { type TranscriptionService } from '../application/transcription-service';
-import { type VoiceLanguage } from '../application/speech-to-text-provider';
 import {
   assistantActionIdParamSchema,
   assistantAdminApprovedAnswersQuerySchema,
@@ -86,22 +86,51 @@ export class AssistantController {
     const principal = await readPrincipal(req);
     const { conversationId } = assistantConversationIdParamSchema.parse(req.params);
     const payload = assistantMessageBodySchema.parse(req.body);
-    const result = await this.assistantService.postMessage(principal, {
-      conversationId,
-      content: payload.content,
-    });
-    sendOk(res, result, buildRequestMeta(req));
+    const languageHint =
+      payload.languageHint ?? parseLanguageHeader(req.header('x-language-hint')) ?? 'ar';
+    const corr = generateCorrelationId();
+    fileLog(
+      'INFO',
+      `${formatNewRequestBanner('/api/v1/assistant/conversations/:conversationId/messages')} corr=${corr}`,
+    );
+    fileLog('INFO', `conversationId=${conversationId} languageHint=${languageHint} corr=${corr}`);
+    try {
+      const result = await this.assistantService.postMessage(principal, {
+        conversationId,
+        content: payload.content,
+        languageHint,
+        corr,
+      });
+      fileLog('INFO', `assistant message handled successfully corr=${corr}`);
+      sendOk(res, result, buildRequestMeta(req));
+    } catch (error) {
+      fileLog('ERROR', `assistant message failed: ${errorMessageOf(error)} corr=${corr}`);
+      throw error;
+    }
   };
 
   public confirmAction = async (req: Request, res: Response): Promise<void> => {
     const principal = await readPrincipal(req);
     const { actionId } = assistantActionIdParamSchema.parse(req.params);
     const payload = assistantConfirmBodySchema.parse(req.body);
-    const result = await this.assistantService.confirmAction(principal, {
-      actionId,
-      confirmationToken: payload.confirmationToken,
-    });
-    sendOk(res, result, buildRequestMeta(req));
+    const corr = generateCorrelationId();
+    fileLog(
+      'INFO',
+      `${formatNewRequestBanner('/api/v1/assistant/actions/:actionId/confirm')} corr=${corr}`,
+    );
+    fileLog('INFO', `actionId=${actionId} corr=${corr}`);
+    try {
+      const result = await this.assistantService.confirmAction(principal, {
+        actionId,
+        confirmationToken: payload.confirmationToken,
+        corr,
+      });
+      fileLog('INFO', `action ${actionId} confirmed and executed successfully corr=${corr}`);
+      sendOk(res, result, buildRequestMeta(req));
+    } catch (error) {
+      fileLog('ERROR', `action ${actionId} confirmation failed: ${errorMessageOf(error)} corr=${corr}`);
+      throw error;
+    }
   };
 
   public listLlmCalls = async (req: Request, res: Response): Promise<void> => {
@@ -287,14 +316,33 @@ export class AssistantController {
     const contentType = req.header('content-type') ?? '';
     const scope = readTranscribeScope(req);
     const query = assistantTranscribeQuerySchema.parse(req.query);
-    const languageHint = query.language ?? parseLanguageHeader(req.header('x-language-hint'));
-    const result = await this.transcriptionService.transcribe({
-      audio: payload,
-      mimeType: contentType,
-      ...(languageHint ? { language: languageHint } : {}),
-      scope,
-    });
+    const languageHint =
+      query.language ?? parseLanguageHeader(req.header('x-language-hint')) ?? 'ar';
+    const corr = generateCorrelationId();
+    fileLog('INFO', `${formatNewRequestBanner('/api/v1/assistant/transcribe')} corr=${corr}`);
+    fileLog('INFO', `language=${languageHint} sizeBytes=${payload.byteLength} corr=${corr}`);
+
+    let result: Awaited<ReturnType<TranscriptionService['transcribe']>>;
+    try {
+      result = await this.transcriptionService.transcribe({
+        audio: payload,
+        mimeType: contentType,
+        language: languageHint,
+        scope,
+      });
+    } catch (error) {
+      const latencyMs = Date.now() - start;
+      fileLog(
+        'ERROR',
+        `transcription failed after ${latencyMs}ms: ${errorMessageOf(error)} corr=${corr}`,
+      );
+      throw error;
+    }
     const latencyMs = Date.now() - start;
+    fileLog(
+      'INFO',
+      `transcription succeeded provider=${result.provider} durationMs=${latencyMs} corr=${corr}`,
+    );
     const requestWithLog = req as Request & {
       log?: { info: (payload: Record<string, unknown>, message: string) => void };
     };
@@ -358,7 +406,14 @@ function buildRequestMeta(req: Request): { requestId?: string } | undefined {
     : undefined;
 }
 
-function parseLanguageHeader(value: string | undefined): VoiceLanguage | undefined {
+function errorMessageOf(error: unknown): string {
+  if (error instanceof ApplicationError) {
+    return error.message;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+function parseLanguageHeader(value: string | undefined): 'ar' | 'en' | undefined {
   if (!value) {
     return undefined;
   }

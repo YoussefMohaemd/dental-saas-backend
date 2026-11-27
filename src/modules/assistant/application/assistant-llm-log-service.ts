@@ -72,7 +72,7 @@ function redactValue(value: unknown, key?: string): unknown {
   return typeof value === 'string' ? redactText(value) : value;
 }
 
-function redactText(value: string): string {
+export function redactText(value: string): string {
   return value
     .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
     .replace(/(?<!\d)(?:\+?\d[\d\s().-]{7,}\d)(?!\d)/g, '[REDACTED_PHONE]');

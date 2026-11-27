@@ -1,4 +1,4 @@
-export type VoiceLanguage = 'auto' | 'ar' | 'en' | 'mixed';
+export type VoiceLanguage = 'ar' | 'en';
 
 export interface SttSegment {
   start: number;

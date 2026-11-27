@@ -42,7 +42,7 @@ describe('DeepgramSttProvider', () => {
     const result = await provider.transcribe({
       audio: Buffer.from('audio'),
       mimeType: 'audio/webm',
-      language: 'mixed',
+      language: 'ar',
       vocabulary: [],
     });
 
@@ -55,11 +55,41 @@ describe('DeepgramSttProvider', () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toContain('https://api.deepgram.com/v1/listen');
     expect(url).toContain('model=nova-3');
-    expect(url).toContain('detect_language=true');
+    expect(url).toContain('language=ar');
+    expect(url).not.toContain('detect_language');
     expect(init.headers).toMatchObject({
       Authorization: 'Token deepgram-key',
       'Content-Type': 'audio/webm',
     });
+  });
+
+  it('always sends an explicit language, defaulting to ar for unknown hints', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          results: { channels: [{ alternatives: [{ transcript: 'hello', confidence: 0.9 }] }] },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new DeepgramSttProvider({
+      apiKey: 'deepgram-key',
+      model: 'nova-3',
+      timeoutMs: 1_000,
+    });
+
+    await provider.transcribe({
+      audio: Buffer.from('audio'),
+      mimeType: 'audio/webm',
+      language: 'en',
+      vocabulary: [],
+    });
+
+    const [url] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toContain('language=en');
+    expect(url).not.toContain('detect_language');
   });
 });
 

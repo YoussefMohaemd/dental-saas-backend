@@ -85,7 +85,7 @@ export class TranscriptionService {
   }): Promise<{ text: string; provider: string; ambiguities?: EntityAmbiguity[] }> {
     const mimeType = normalizeMimeType(input.mimeType);
     validateInput(input.audio, mimeType);
-    const language = input.language ?? 'auto';
+    const language = input.language ?? 'ar';
     const vocabularySnapshot = await this.loadVocabulary(input.scope);
     const providerVocabulary = this.resolveProviderVocabulary(vocabularySnapshot, input.vocabulary);
 
@@ -183,28 +183,19 @@ export class TranscriptionService {
     }
     const corrected = this.entityCorrector.correct({ text, vocabulary });
     return {
-      text: corrected.text,
+      text,
       ...(corrected.ambiguities.length > 0 ? { ambiguities: corrected.ambiguities } : {}),
     };
   }
 
   private resolveProviders(language: VoiceLanguage): [SpeechToTextProvider, SpeechToTextProvider?] {
-    if (language === 'mixed') {
-      if (this.providers.primary.name === 'gemini') {
-        return [this.providers.primary, this.providers.fallback];
-      }
-      if (this.providers.fallback.name === 'gemini') {
-        return [this.providers.fallback, this.providers.primary];
-      }
-    }
     return [this.providers.primary, this.providers.fallback];
   }
 
   private postProcess(result: SttResult): { text: string; shouldEscalate: boolean } {
     const filteredSegments = filterSegments(result.segments, this.options);
     const textFromSegments = buildSegmentText(filteredSegments);
-    const text =
-      result.segments && result.segments.length > 0 ? textFromSegments : result.text;
+    const text = result.text || textFromSegments;
     const likelyNoSpeech =
       (result.segments?.length ?? 0) > 0 && textFromSegments.length === 0;
     const hasHighCompression = (result.segments ?? []).some(
@@ -217,7 +208,7 @@ export class TranscriptionService {
       result.confidence < this.options.escalationConfidence;
 
     return {
-      text: normalizeTranscript(text),
+      text,
       shouldEscalate: !likelyNoSpeech && (lowConfidence || hasHighCompression),
     };
   }

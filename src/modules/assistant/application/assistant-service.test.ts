@@ -60,6 +60,56 @@ describe('AssistantService', () => {
     expect(prompt).toContain('Worked example (English)');
   });
 
+  it('tells the model to explain that order creation is unavailable and suggest search/update instead', () => {
+    const prompt = buildSystemPrompt(new Date('2026-01-01T00:00:00.000Z'), 'gemini');
+
+    expect(prompt).toContain('there is no create_order tool');
+    expect(prompt).toContain('search an existing order or update one instead');
+  });
+
+  it('defaults the reply language to ar when the caller omits a manual language hint', async () => {
+    const requestSink: Array<{ languageHint: string }> = [];
+    const service = AssistantService.createForTests({
+      providerReply: { reply: 'ok', actions: [] },
+      requestSink: requestSink as never,
+    });
+    const conversation = await service.createConversation({
+      tenantId: '66f100000000000000000001',
+      userId: '66f1000000000000000000aa',
+      roles: ['staff'],
+    });
+
+    await service.postMessage(principal(['staff']), {
+      conversationId: conversation.id,
+      content: 'show services',
+    });
+
+    expect(requestSink).toHaveLength(1);
+    expect(requestSink[0]?.languageHint).toBe('ar');
+  });
+
+  it('uses the manually selected language hint to determine the reply language', async () => {
+    const requestSink: Array<{ languageHint: string }> = [];
+    const service = AssistantService.createForTests({
+      providerReply: { reply: 'ok', actions: [] },
+      requestSink: requestSink as never,
+    });
+    const conversation = await service.createConversation({
+      tenantId: '66f100000000000000000001',
+      userId: '66f1000000000000000000aa',
+      roles: ['staff'],
+    });
+
+    await service.postMessage(principal(['staff']), {
+      conversationId: conversation.id,
+      content: 'اعرض الخدمات',
+      languageHint: 'en',
+    });
+
+    expect(requestSink).toHaveLength(1);
+    expect(requestSink[0]?.languageHint).toBe('en');
+  });
+
   it('rejects create plans when create tools are disabled', async () => {
     const service = AssistantService.createForTests({
       createToolsEnabled: false,
@@ -68,7 +118,7 @@ describe('AssistantService', () => {
         actions: [
           {
             id: 'a1',
-            tool: 'create_order',
+            tool: 'create_patient',
             arguments: { payload: {} },
             dependsOn: [],
           },
@@ -84,7 +134,7 @@ describe('AssistantService', () => {
     await expect(
       service.postMessage(principal(['staff']), {
         conversationId: conversation.id,
-        content: 'Create an order',
+        content: 'Create a patient',
       }),
     ).rejects.toMatchObject({
       statusCode: 400,
@@ -148,18 +198,14 @@ describe('AssistantService', () => {
         actions: [
           {
             id: 'a1',
-            tool: 'create_order',
+            tool: 'create_patient',
             arguments: {
               payload: {
-                patientId: '66f100000000000000000111',
-                doctorId: '66f100000000000000000222',
-                clinicId: '66f100000000000000000333',
-                format: 'STL',
-                shade: 'A2',
-                dueDate: '2026-11-20T00:00:00.000Z',
-                creationData: {
-                  services: [{ serviceId: 'treatment-plan', selectedTeeth: [11] }],
-                },
+                name: 'Adam Wael',
+                dob: '2000-01-01',
+                gender: 'M',
+                phone: '0100000000',
+                email: 'adam@example.com',
               },
             },
             dependsOn: [],
@@ -186,232 +232,13 @@ describe('AssistantService', () => {
     await expect(
       service.postMessage(principal(['staff']), {
         conversationId: conversation.id,
-        content: 'Create one order and update another order',
+        content: 'Create a patient and update an order',
       }),
     ).rejects.toMatchObject({
       message: 'Only one write action is allowed per assistant message',
       statusCode: 400,
       code: APPLICATION_ERROR_CODES.VALIDATION_ERROR,
     });
-  });
-
-  it('accepts minimal create-order draft with ids and required fields', async () => {
-    const service = AssistantService.createForTests({
-      providerReply: {
-        reply: 'Preparing draft',
-        actions: [
-          {
-            id: 'a1',
-            tool: 'create_order',
-            arguments: {
-              payload: {
-                patientId: '66f100000000000000000111',
-                doctorId: '66f100000000000000000222',
-                clinicId: '66f100000000000000000333',
-                format: 'STL',
-                shade: 'A2',
-                dueDate: '2026-11-20T00:00:00.000Z',
-                creationData: {
-                  services: [{ serviceId: 'treatment-plan', selectedTeeth: [12] }],
-                },
-              },
-            },
-            dependsOn: [],
-          },
-        ],
-      },
-    });
-
-    const conversation = await service.createConversation({
-      tenantId: '66f100000000000000000001',
-      userId: '66f1000000000000000000aa',
-      roles: ['staff'],
-    });
-
-    const response = await service.postMessage(principal(['staff']), {
-      conversationId: conversation.id,
-      content: 'Create a new order for patient X',
-    });
-
-    expect(response.result.type).toBe('confirmation');
-    if (response.result.type !== 'confirmation') {
-      throw new Error('Expected confirmation result');
-    }
-    expect(response.result.pendingActions).toHaveLength(1);
-  });
-
-  it('accepts create-order draft with names and resolves them in backend', async () => {
-    const service = AssistantService.createForTests({
-      providerReply: {
-        reply: 'Preparing draft',
-        actions: [
-          {
-            id: 'a1',
-            tool: 'create_order',
-            arguments: {
-              payload: {
-                patientName: 'Adam Wael',
-                doctorName: 'Mostafa Samir',
-                clinicName: 'Dental Care Clinic 10',
-                format: 'STL',
-                shade: 'A2',
-                dueDate: '2026-11-20T00:00:00.000Z',
-                creationData: {
-                  services: [{ serviceId: 'treatment-plan', selectedTeeth: [11] }],
-                },
-              },
-            },
-            dependsOn: [],
-          },
-        ],
-      },
-    });
-
-    const conversation = await service.createConversation({
-      tenantId: '66f100000000000000000001',
-      userId: '66f1000000000000000000aa',
-      roles: ['staff'],
-    });
-
-    const response = await service.postMessage(principal(['staff']), {
-      conversationId: conversation.id,
-      content: 'Create a new order for patient X',
-    });
-
-    expect(response.result.type).toBe('confirmation');
-    if (response.result.type !== 'confirmation') {
-      throw new Error('Expected confirmation result');
-    }
-    expect(response.result.pendingActions).toHaveLength(1);
-  });
-
-  it('keeps explicit clinicId in create-order pending payload', async () => {
-    const service = AssistantService.createForTests({
-      providerReply: {
-        reply: 'Preparing draft',
-        actions: [
-          {
-            id: 'a1',
-            tool: 'create_order',
-            arguments: {
-              payload: {
-                patientId: '96889346eeb97e3c70caa914',
-                doctorId: '66f100000000000000000222',
-                clinicId: 'f5d9afd005f77d5531ffefe5',
-                format: 'STL',
-                shade: 'A2',
-                dueDate: '2026-11-20T00:00:00.000Z',
-                creationData: {
-                  services: [{ serviceId: 'treatment-plan', selectedTeeth: [12, 34] }],
-                },
-              },
-            },
-            dependsOn: [],
-          },
-        ],
-      },
-    });
-
-    const conversation = await service.createConversation({
-      tenantId: '66f100000000000000000001',
-      userId: '66f1000000000000000000aa',
-      roles: ['staff'],
-    });
-
-    const response = await service.postMessage(principal(['staff']), {
-      conversationId: conversation.id,
-      content: 'Create order for patient',
-    });
-
-    expect(response.result.type).toBe('confirmation');
-    if (response.result.type !== 'confirmation') {
-      throw new Error('Expected confirmation result');
-    }
-
-    const pending = response.result.pendingActions[0];
-    expect(pending).toBeDefined();
-    expect((pending?.payload as { payload?: { clinicId?: string } }).payload?.clinicId).toBe(
-      'f5d9afd005f77d5531ffefe5',
-    );
-  });
-
-  it('accepts create-order when model leaks dependsOn inside arguments', async () => {
-    const service = AssistantService.createForTests({
-      providerReply: {
-        reply: 'Preparing draft',
-        actions: [
-          {
-            id: 'a1',
-            tool: 'create_order',
-            arguments: {
-              payload: {
-                patientId: '66f100000000000000000111',
-                doctorId: '66f100000000000000000222',
-                clinicId: '66f100000000000000000333',
-                format: 'STL',
-                shade: 'A2',
-                dueDate: '2026-11-20T00:00:00.000Z',
-                creationData: {
-                  services: [{ serviceId: 'treatment-plan', selectedTeeth: [21] }],
-                },
-              },
-              dependsOn: [],
-            },
-            dependsOn: [],
-          },
-        ],
-      },
-    });
-
-    const conversation = await service.createConversation({
-      tenantId: '66f100000000000000000001',
-      userId: '66f1000000000000000000aa',
-      roles: ['staff'],
-    });
-
-    const response = await service.postMessage(principal(['staff']), {
-      conversationId: conversation.id,
-      content: 'Create a new order for patient X',
-    });
-
-    expect(response.result.type).toBe('confirmation');
-    if (response.result.type !== 'confirmation') {
-      throw new Error('Expected confirmation result');
-    }
-    expect(response.result.pendingActions).toHaveLength(1);
-  });
-
-  it('rejects invalid write drafts before creating pending confirmation', async () => {
-    const service = AssistantService.createForTests({
-      providerReply: {
-        reply: 'Preparing draft',
-        actions: [
-          {
-            id: 'a1',
-            tool: 'create_order',
-            arguments: {
-              payload: {
-                orderNumber: 'ORD-1',
-              },
-            },
-            dependsOn: [],
-          },
-        ],
-      },
-    });
-
-    const conversation = await service.createConversation({
-      tenantId: '66f100000000000000000001',
-      userId: '66f1000000000000000000aa',
-      roles: ['staff'],
-    });
-
-    await expect(
-      service.postMessage(principal(['staff']), {
-        conversationId: conversation.id,
-        content: 'Create a new order for patient X',
-      }),
-    ).rejects.toThrow('create_order requires patientId or patientName');
   });
 
   it('blocks delete operations even when the model proposes them', async () => {
@@ -982,6 +809,7 @@ describe('AssistantService', () => {
     const response = await service.postMessage(principal(['admin']), {
       conversationId: conversation.id,
       content: 'show services and prices',
+      languageHint: 'en',
     });
 
     expect(response.result.type).toBe('text');

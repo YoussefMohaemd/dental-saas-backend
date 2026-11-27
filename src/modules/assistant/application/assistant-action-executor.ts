@@ -27,11 +27,8 @@ import {
   ORDER_DURATION_VALUES,
   ORDER_LIST_SORT_FIELDS,
   ORDER_STATUS_VALUES,
-  ORDER_ARCH_VALUES,
-  ORDER_RESTORATION_VALUES,
   type OrderUpdatePayload,
   type RestorativeType,
-  type OrderWritePayload,
 } from '../../orders/domain/order';
 import { type SubOrderWritePayload } from '../../orders/domain/sub-order';
 import { type AssistantCatalogRepository } from './assistant-catalog';
@@ -132,7 +129,11 @@ const OPEN_ORDER_STATUSES: Array<(typeof ORDER_STATUS_VALUES)[number]> = ORDER_S
 
 const getOrderDetailsArgsSchema = z
   .object({
-    orderId: z.string().trim().min(1),
+    orderId: z.string().trim().min(1).optional(),
+    patientName: z.string().trim().min(1).optional(),
+  })
+  .refine((value) => value.orderId !== undefined || value.patientName !== undefined, {
+    message: 'orderId or patientName is required',
   })
   .strict();
 
@@ -152,12 +153,6 @@ const searchPatientsArgsSchema = z
 const getPatientDetailsArgsSchema = z
   .object({
     patientId: z.string().trim().min(1),
-  })
-  .strict();
-
-const createOrderArgsSchema = z
-  .object({
-    payload: z.record(z.string(), z.unknown()),
   })
   .strict();
 
@@ -262,12 +257,6 @@ export class AssistantActionExecutor {
         expose: true,
         details: { tool: input.toolName },
       });
-    }
-
-    if (input.toolName === 'create_order') {
-      const args = this.parseStrictToolArgs(createOrderArgsSchema, input.payload, input.toolName);
-      const normalizedPayload = await this.parseCreateOrderPayload(args.payload, input.context);
-      return { payload: normalizedPayload };
     }
 
     if (input.toolName === 'update_order') {
@@ -435,10 +424,6 @@ export class AssistantActionExecutor {
       });
     }
 
-    if (input.toolName === 'create_order') {
-      return this.executeCreateOrder(input);
-    }
-
     if (input.toolName === 'update_order') {
       return this.executeUpdateOrder(input);
     }
@@ -521,6 +506,7 @@ export class AssistantActionExecutor {
               patientName: args.patientName,
               doctorName: args.doctorName,
               clinicName: args.clinicName,
+              exactPatientName: args.patientName !== undefined,
             },
             filteredByOverdue as OrderListItem[],
           ).items
@@ -568,7 +554,9 @@ export class AssistantActionExecutor {
         action.arguments,
         action.tool,
       );
-      const result = await this.resolveOrderDetailsResult(args.orderId, context);
+      const result = await this.resolveOrderDetailsResult(args.orderId ?? args.patientName ?? '', context, {
+        patientNameOnly: args.patientName !== undefined,
+      });
       return {
         actionId: action.id,
         tool: action.tool,
@@ -762,24 +750,6 @@ export class AssistantActionExecutor {
     return { actionId: input.actionId, tool: input.toolName, status: 'executed', result };
   }
 
-  private async executeCreateOrder(input: {
-    actionId: string;
-    toolName: string;
-    payload: Record<string, unknown>;
-    context: AssistantExecutionContext;
-  }): Promise<AssistantActionExecutionSummary> {
-    const args = this.parseStrictToolArgs(createOrderArgsSchema, input.payload, input.toolName);
-    const payload = await this.parseCreateOrderPayload(args.payload, input.context);
-    const result = await this.dependencies.ordersService.createOrder(payload, input.context.scope);
-    await this.createAssistantSubOrdersIfNeeded(result.id, payload, input.context);
-    return {
-      actionId: input.actionId,
-      tool: input.toolName,
-      status: 'executed',
-      result,
-    };
-  }
-
   private async executeUpdateOrder(input: {
     actionId: string;
     toolName: string;
@@ -905,6 +875,7 @@ export class AssistantActionExecutor {
       patientName?: string | undefined;
       doctorName?: string | undefined;
       clinicName?: string | undefined;
+      patientNameOnly?: boolean;
     },
   ): Promise<string> {
     if (objectIdRegex.test(orderIdOrNumber)) {
@@ -912,6 +883,31 @@ export class AssistantActionExecutor {
     }
 
     const candidateItems = await this.listOrderCandidates(orderIdOrNumber, context);
+    if (options?.patientNameOnly) {
+      const exactPatientMatches = candidateItems.filter((order) =>
+        matchesBilingualEntityName(orderIdOrNumber, order.patientName ?? ''),
+      );
+      if (exactPatientMatches.length === 1) {
+        const [match] = exactPatientMatches;
+        if (match) {
+          return match.id;
+        }
+      }
+      if (exactPatientMatches.length > 1) {
+        throw new ApplicationError({
+          message: `Multiple orders match patient '${orderIdOrNumber}'. Please provide orderId.`,
+          statusCode: 400,
+          code: APPLICATION_ERROR_CODES.VALIDATION_ERROR,
+          expose: true,
+        });
+      }
+      throw new ApplicationError({
+        message: `No order was found for patient '${orderIdOrNumber}'`,
+        statusCode: 404,
+        code: APPLICATION_ERROR_CODES.NOT_FOUND,
+        expose: true,
+      });
+    }
     const ranked = rankOrderCandidates(
       {
         query: orderIdOrNumber,
@@ -948,16 +944,17 @@ export class AssistantActionExecutor {
   private async resolveOrderDetailsResult(
     orderIdOrNumber: string,
     context: AssistantExecutionContext,
+    options?: { patientNameOnly?: boolean },
   ): Promise<unknown> {
     try {
-      const resolvedOrderId = await this.resolveOrderIdForDetails(orderIdOrNumber, context);
+      const resolvedOrderId = await this.resolveOrderIdForDetails(orderIdOrNumber, context, options);
       return await this.dependencies.ordersService.getOrderById(resolvedOrderId, context.scope);
     } catch (error) {
       if (!isOrderAmbiguityError(error)) {
         throw error;
       }
 
-      const matches = await this.findOrderDisambiguationMatches(orderIdOrNumber, context);
+      const matches = await this.findOrderDisambiguationMatches(orderIdOrNumber, context, options);
       if (matches.length === 0) {
         throw error;
       }
@@ -973,6 +970,7 @@ export class AssistantActionExecutor {
   private async findOrderDisambiguationMatches(
     orderIdOrNumber: string,
     context: AssistantExecutionContext,
+    options?: { patientNameOnly?: boolean },
   ): Promise<
     Array<{
       id: string;
@@ -985,7 +983,13 @@ export class AssistantActionExecutor {
     }>
   > {
     const candidateItems = await this.listOrderCandidates(orderIdOrNumber, context);
-    const ranked = rankOrderCandidates({ query: orderIdOrNumber }, candidateItems as OrderListItem[]);
+    const ranked = options?.patientNameOnly
+      ? {
+          items: candidateItems.filter((item) =>
+            matchesBilingualEntityName(orderIdOrNumber, item.patientName ?? ''),
+          ),
+        }
+      : rankOrderCandidates({ query: orderIdOrNumber }, candidateItems as OrderListItem[]);
     if (ranked.items.length <= 1) {
       return [];
     }
@@ -1035,168 +1039,6 @@ export class AssistantActionExecutor {
       candidateItems.push(...nextPage.items);
     }
     return candidateItems;
-  }
-
-  private async parseCreateOrderPayload(
-    payload: Record<string, unknown>,
-    context: AssistantExecutionContext,
-  ): Promise<OrderWritePayload> {
-    const now = new Date();
-
-    const schema = z
-      .object({
-        orderNumber: z.string().trim().min(1).optional(),
-        patientId: z.string().trim().min(1).optional(),
-        patientName: z.string().trim().min(1).optional(),
-        doctorId: z.string().trim().min(1).optional(),
-        doctorName: z.string().trim().min(1).optional(),
-        clinicId: z.string().trim().min(1).optional(),
-        clinicName: z.string().trim().min(1).optional(),
-        scanCenterId: z.string().trim().min(1).optional(),
-        status: z.enum(ORDER_STATUS_VALUES).default('New'),
-        priority: z.enum(['Low', 'Normal', 'High', 'Urgent']).default('Normal'),
-        restoration: z.enum(ORDER_RESTORATION_VALUES).optional(),
-        arch: z.enum(ORDER_ARCH_VALUES).optional(),
-        format: z.string().trim().min(1).optional(),
-        shade: z.string().trim().min(1).optional(),
-        units: z.coerce.number().int().min(1).optional(),
-        amount: z.coerce.number().min(0).optional(),
-        billed: z.boolean().default(false),
-        billedAmount: z.coerce.number().min(0).optional(),
-        billTo: z.string().trim().min(1).default('doctor'),
-        vouchers: z.coerce.number().int().min(0).default(0),
-        isLocked: z.boolean().default(false),
-        hasNotes: z.boolean().optional(),
-        notes: z.string().default(''),
-        archiveDate: z.coerce.date().optional(),
-        receivedAt: z.coerce.date().optional(),
-        sentAt: z.coerce.date().optional(),
-        chargedAt: z.coerce.date().optional(),
-        dueDate: z.coerce.date().optional(),
-        changeRequestId: z.string().trim().min(1).optional(),
-        csTask: z.string().trim().min(1).optional(),
-        technicianId: z.string().trim().min(1).optional(),
-        creationData: z
-          .object({
-            services: z.array(
-              z
-                .object({
-                  serviceId: z.string().trim().min(1).optional(),
-                  serviceName: z.string().trim().min(1).optional(),
-                  serviceDetails: z.record(z.string(), z.string()).default({}),
-                  serviceForm: z.record(z.string(), z.string()).default({}),
-                  selectedTeeth: z.array(z.coerce.number().int().min(1).max(99)).default([]),
-                  scanRequirements: z.array(z.string()).default([]),
-                  fileReferences: z.array(z.string()).default([]),
-                })
-                .refine(
-                  (service) => service.serviceId !== undefined || service.serviceName !== undefined,
-                  { message: 'serviceId or serviceName is required' },
-                ),
-            ),
-            communication: z
-              .object({
-                internalCaseNote: z.string().default(''),
-                internalCaseFiles: z.array(z.string()).default([]),
-                sendMailTo: z.array(z.string()).default([]),
-                sendIhTaskTo: z.string().optional(),
-                rushTask: z.boolean().default(false),
-              })
-              .optional(),
-          })
-          .transform((value) => ({
-            ...value,
-            services: value.services ?? [],
-          }))
-          .optional(),
-      })
-      .strict();
-
-    const parsed = this.parseStrictToolArgs(schema, payload, 'create_order.payload');
-    const serviceRows = await this.resolveAssistantServiceRows(
-      parsed.creationData?.services,
-      context.tenantId,
-    );
-    const resolvedPatientId = await this.resolvePatientId(
-      parsed.patientId,
-      parsed.patientName,
-      context.scope,
-    );
-    const patient = await this.dependencies.patientService.getPatientById(
-      resolvedPatientId,
-      context.scope,
-    );
-    const patientDoctorId =
-      patient && typeof patient.doctorId === 'string' ? patient.doctorId.trim() : '';
-    const patientClinicId =
-      patient && typeof patient.clinicId === 'string' ? patient.clinicId.trim() : '';
-    const doctorId =
-      parsed.doctorId !== undefined || parsed.doctorName !== undefined
-        ? await this.resolveDoctorId(parsed.doctorId, parsed.doctorName, context.scope)
-        : patientDoctorId || (await this.resolveDoctorId(undefined, undefined, context.scope));
-    const doctor = await this.dependencies.doctorService.getDoctorById(doctorId, context.scope);
-    const doctorClinicId =
-      typeof (doctor as { clinicId?: unknown }).clinicId === 'string'
-        ? (doctor as { clinicId: string }).clinicId.trim()
-        : '';
-    const requestedClinicId = parsed.clinicId?.trim();
-    const preferredClinicId =
-      requestedClinicId && requestedClinicId.length > 0
-        ? requestedClinicId
-        : doctorClinicId || patientClinicId;
-    const clinicId =
-      parsed.clinicId !== undefined || parsed.clinicName !== undefined
-        ? await this.resolveClinicId(parsed.clinicId, parsed.clinicName, context.scope)
-        : preferredClinicId || (await this.resolveClinicId(undefined, undefined, context.scope));
-    await this.dependencies.clinicService.getClinicById(clinicId, context.scope);
-    const patientId = resolvedPatientId;
-    const defaults = await this.deriveAssistantOrderDefaults(serviceRows, context.tenantId);
-    const missingFields: string[] = [];
-    if (!parsed.dueDate) missingFields.push('dueDate');
-    if (!parsed.restoration && !defaults.restoration) missingFields.push('restoration');
-    if (!parsed.arch && !defaults.arch) missingFields.push('arch');
-    if (parsed.units === undefined && defaults.units === undefined) missingFields.push('units');
-    if (parsed.amount === undefined && defaults.amount === undefined) missingFields.push('amount');
-
-    if (missingFields.length > 0) {
-      throw new ApplicationError({
-        message: `create_order is missing required field(s): ${missingFields.join(', ')}`,
-        statusCode: 400,
-        code: APPLICATION_ERROR_CODES.VALIDATION_ERROR,
-        expose: true,
-      });
-    }
-
-    return stripUndefined({
-      ...parsed,
-      patientId,
-      doctorId,
-      clinicId,
-      ...(parsed.creationData
-        ? {
-            creationData: {
-              ...parsed.creationData,
-              services: serviceRows,
-            },
-          }
-        : {}),
-      orderNumber: parsed.orderNumber ?? this.buildAssistantOrderNumber(now),
-      restoration: parsed.restoration ?? defaults.restoration,
-      arch: parsed.arch ?? defaults.arch,
-      format: parsed.format ?? 'STL',
-      shade: parsed.shade ?? 'A2',
-      units: parsed.units ?? defaults.units,
-      amount: parsed.amount ?? defaults.amount,
-      hasNotes: parsed.hasNotes ?? parsed.notes.trim().length > 0,
-      receivedAt: parsed.receivedAt ?? now,
-    }) as OrderWritePayload;
-  }
-
-  private buildAssistantOrderNumber(now: Date): string {
-    const random = Math.floor(Math.random() * 1_000_000)
-      .toString()
-      .padStart(6, '0');
-    return `AI-${random}`;
   }
 
   private async resolveAssistantServiceRows(
@@ -1399,27 +1241,6 @@ export class AssistantActionExecutor {
     };
   }
 
-  private async createAssistantSubOrdersIfNeeded(
-    orderId: string,
-    orderPayload: OrderWritePayload,
-    context: AssistantExecutionContext,
-  ): Promise<void> {
-    const serviceRows = orderPayload.creationData?.services ?? [];
-    if (serviceRows.length === 0) {
-      return;
-    }
-
-    const subOrders = await this.buildAssistantSubOrderPayloads(
-      serviceRows,
-      context.tenantId,
-      orderPayload.priority,
-      orderPayload.dueDate,
-      orderPayload.notes,
-    );
-
-    await this.dependencies.ordersService.createSubOrders(orderId, subOrders, context.scope);
-  }
-
   private async replaceAssistantSubOrdersIfNeeded(
     orderId: string,
     payload: OrderUpdatePayload,
@@ -1530,7 +1351,7 @@ export class AssistantActionExecutor {
     }
     if (!patientName) {
       throw new ApplicationError({
-        message: 'create_order requires patientId or patientName',
+        message: 'patientId or patientName is required',
         statusCode: 400,
         code: APPLICATION_ERROR_CODES.VALIDATION_ERROR,
         expose: true,
@@ -1622,7 +1443,7 @@ export class AssistantActionExecutor {
       });
     }
     throw new ApplicationError({
-      message: 'create_order requires doctorId or doctorName',
+      message: 'doctorId or doctorName is required',
       statusCode: 400,
       code: APPLICATION_ERROR_CODES.VALIDATION_ERROR,
       expose: true,
@@ -1681,7 +1502,7 @@ export class AssistantActionExecutor {
       });
     }
     throw new ApplicationError({
-      message: 'create_order requires clinicId or clinicName',
+      message: 'clinicId or clinicName is required',
       statusCode: 400,
       code: APPLICATION_ERROR_CODES.VALIDATION_ERROR,
       expose: true,

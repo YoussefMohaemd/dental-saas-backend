@@ -21,6 +21,7 @@ interface RankInput {
   patientName?: string | undefined;
   doctorName?: string | undefined;
   clinicName?: string | undefined;
+  exactPatientName?: boolean | undefined;
 }
 
 interface RankedOrderCandidates {
@@ -36,6 +37,18 @@ export function rankOrderCandidates(
   const queryTokenCount = query.split(' ').filter(Boolean).length;
   if (!query) {
     return { tier: 'substring', items: [] };
+  }
+
+  if (input.exactPatientName) {
+    return {
+      tier: 'exact-name',
+      items: applyContextFilters(
+        orders.filter((order) =>
+          matchesBilingualEntityName(query, order.patientName ?? ''),
+        ),
+        input,
+      ),
+    };
   }
 
   const tiers: Array<{ tier: RankTier; matches: OrderListItem[] }> = [
