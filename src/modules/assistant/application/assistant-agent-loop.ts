@@ -60,7 +60,8 @@ export async function runAgentLoop(
       intent: completion.actions.length > 1 ? 'multiple_actions' : 'single_action',
       actions: completion.actions,
     }).actions;
-    const normalizedActions = plannedActions.map((action) => ({
+    const explicitMultiActionPlan = buildExplicitMultiActionPlan(input.content);
+    const normalizedActions = (explicitMultiActionPlan ?? plannedActions).map((action) => ({
       ...action,
       arguments: normalizeModelToolArguments(action.arguments),
     }));
@@ -111,6 +112,41 @@ export async function runAgentLoop(
           successfulReadFingerprints.add(actionFingerprint(action));
         }
       }
+    }
+
+    const deterministicWorkflowDraft = buildWorkflowDraft(
+      input.content,
+      normalizedActions,
+      roundExecutions,
+    );
+    if (deterministicWorkflowDraft) {
+      const workflowTool = deps.toolRegistry.get(deterministicWorkflowDraft.tool);
+      deps.permissionGuard.assertCapabilities(
+        effectiveCapabilities,
+        workflowTool.requiredCapabilities,
+        workflowTool.capabilityMatchMode,
+      );
+      const normalizedPayload = await deps.actionExecutor.validateWriteActionDraft({
+        toolName: deterministicWorkflowDraft.tool,
+        payload: deterministicWorkflowDraft.arguments,
+        context: {
+          scope: input.principal.scope,
+          tenantId: input.principal.tenantId,
+        },
+      });
+      pendingDrafts.push({
+        ...deterministicWorkflowDraft,
+        arguments: normalizedPayload,
+      });
+      return { reply: lastReply, executions, pendingDrafts, rounds: round, calls };
+    }
+
+    if (
+      writeActions.length === 0 &&
+      normalizedActions.length > 0 &&
+      !hasWriteIntent(input.content)
+    ) {
+      return { reply: lastReply, executions, pendingDrafts, rounds: round, calls };
     }
 
     const [writeAction] = writeActions;
@@ -186,4 +222,164 @@ function sortValue(value: unknown): unknown {
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([key, item]) => [key, sortValue(item)]),
   );
+}
+
+function hasWriteIntent(content: string): boolean {
+  const normalized = content.toLowerCase();
+  return /(create|update|change|edit|add|remove|delete|set|move|assign|modify)\b/.test(
+    normalized,
+  ) || /(انشئ|إنشئ|انشاء|إنشاء|عدّل|عدل|تعديل|تحديث|غيّر|غير|تغيير|اضف|أضف|حذف|انقل|عيّن|عين)/u.test(
+    content,
+  );
+}
+
+function buildExplicitMultiActionPlan(content: string): AssistantPlanAction[] | null {
+  const lines = content
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const doctorLine = lines.find((line) => /(?:الدكتور|doctor(?:\s+name)?)/iu.test(line));
+  const patientDetailsLine = lines.find((line) =>
+    /(?:المريض|patient(?:\s+name)?)/iu.test(line) &&
+    /(?:order\s+details|details|اوردر\s+ديتيلز|تفاصيل)/iu.test(line),
+  );
+  const workflowPatient = extractWorkflowPatientName(content);
+  const doctorName =
+    extractNameAfterKeyword(doctorLine, /الدكتور|doctor(?:\s+name)?/iu) ??
+    extractNameFromContent(content, /الدكتور|doctor(?:\s+name)?/iu);
+  const patientName =
+    extractNameAfterKeyword(patientDetailsLine, /المريض|patient(?:\s+name)?/iu) ??
+    extractNameFromContent(content, /المريض|patient(?:\s+name)?/iu);
+  if (!doctorName || !patientName || !workflowPatient) {
+    return null;
+  }
+
+  return [
+    {
+      id: 'explicit-doctor-orders',
+      tool: 'search_orders',
+      arguments: { doctorName },
+      dependsOn: [],
+    },
+    {
+      id: 'explicit-patient-details',
+      tool: 'get_order_details',
+      arguments: { patientName },
+      dependsOn: [],
+    },
+    {
+      id: 'explicit-workflow-search',
+      tool: 'search_orders',
+      arguments: { patientName: workflowPatient },
+      dependsOn: [],
+    },
+  ];
+}
+
+function extractWorkflowPatientName(content: string): string | null {
+  const match = content.match(
+    /\bpatient(?:\s+name)?\s+([a-z][a-z \t'-]*?)\s+from\b/iu,
+  );
+  return match?.[1]?.trim() || null;
+}
+
+function extractNameAfterKeyword(
+  line: string | undefined,
+  keyword: RegExp,
+): string | null {
+  if (!line) {
+    return null;
+  }
+  const match = line.match(new RegExp(`(?:${keyword.source})\\s+(.+)$`, keyword.flags));
+  return match?.[1]?.trim().replace(/[.،,؛;]+$/u, '') || null;
+}
+
+function extractNameFromContent(content: string, keyword: RegExp): string | null {
+  const match = content.match(new RegExp(`(?:${keyword.source})\\s+([^\\n]+)`, keyword.flags));
+  return match?.[1]
+    ?.replace(/\s+(?:change|update|from)\b[\s\S]*$/iu, '')
+    .trim()
+    .replace(/[.،,؛;]+$/u, '') || null;
+}
+
+function buildWorkflowDraft(
+  content: string,
+  actions: AssistantPlanAction[],
+  executions: AssistantActionExecutionSummary[],
+): AssistantPlanAction | null {
+  const match = content.match(
+    /\b(?:change|update|move|set)\s+(?:the\s+)?workflow\b[\s\S]*?\bfrom\s+([a-z]+(?:\s+check)?)\s+to\s+([a-z]+(?:\s+check)?)/iu,
+  );
+  if (!match) {
+    return null;
+  }
+
+  const fromStatus = normalizeWorkflowStatus(match[1]);
+  const toStatus = normalizeWorkflowStatus(match[2]);
+  if (!fromStatus || !toStatus) {
+    return null;
+  }
+
+  const patientName = extractWorkflowPatientName(content)?.toLowerCase();
+  if (!patientName) {
+    return null;
+  }
+
+  const actionById = new Map(actions.map((action) => [action.id, action]));
+  const matchingResults = executions
+    .filter((execution) => execution.status === 'executed')
+    .filter((execution) => actionById.get(execution.actionId)?.tool === 'search_orders')
+    .filter((execution) => {
+      const argumentsValue = actionById.get(execution.actionId)?.arguments ?? {};
+      const selector = [argumentsValue.patientName, argumentsValue.search]
+        .filter((value): value is string => typeof value === 'string')
+        .join(' ')
+        .toLowerCase();
+      return selector.includes(patientName);
+    })
+    .map((execution) => {
+      const result = execution.result;
+      const items =
+        result && typeof result === 'object' && Array.isArray((result as { items?: unknown }).items)
+          ? (result as { items: unknown[] }).items
+          : [];
+      return items.filter(
+        (item): item is { id: string; status?: string } =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as { id?: unknown }).id === 'string',
+      );
+    })
+    .filter((items) => items.length === 1);
+  const [searchResults] = matchingResults;
+  const [searchResult] = searchResults ?? [];
+  if (!searchResult || searchResult.status !== fromStatus) {
+    return null;
+  }
+
+  return {
+    id: 'workflow-update',
+    tool: 'update_order',
+    arguments: {
+      orderId: searchResult.id,
+      payload: { status: toStatus },
+    },
+    dependsOn: [],
+  };
+}
+
+function normalizeWorkflowStatus(value: string | undefined): string | null {
+  const normalized = value?.trim().toLowerCase();
+  const statuses = new Map([
+    ['new', 'New'],
+    ['review', 'Review'],
+    ['design', 'Design'],
+    ['production', 'Production'],
+    ['quality check', 'Quality Check'],
+    ['ready', 'Ready'],
+    ['completed', 'Completed'],
+    ['cancelled', 'Cancelled'],
+    ['canceled', 'Cancelled'],
+  ]);
+  return normalized ? (statuses.get(normalized) ?? null) : null;
 }

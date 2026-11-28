@@ -123,6 +123,7 @@ export interface AssistantMessageResultText {
 export interface AssistantMessageResultConfirmation {
   type: 'confirmation';
   text: string;
+  executions: AssistantActionExecutionSummary[];
   pendingActions: Array<{
     actionId: string;
     tool: string;
@@ -486,7 +487,7 @@ export class AssistantService {
             fileLog('INFO', `planning round ${round} started corr=${corr}`);
             try {
               const completion = await this.completePlanWithFallback(
-                userMessageText,
+                buildPlanningRoundMessage(userMessageText, toolTurns),
                 roundHistory,
                 languageHint,
                 toolTurns,
@@ -595,9 +596,13 @@ export class AssistantService {
       pendingActions.length > 0
         ? {
             type: 'confirmation',
-            text:
-              loopResult.reply ||
-              'Draft actions are prepared. Review and confirm before execution.',
+              text: [
+                composeReadReply(loopResult.reply, executions, loopResult.calls.at(-1)?.plan ?? []),
+                'Draft actions are prepared. Review and confirm before execution.',
+              ]
+                .filter((text) => text.trim().length > 0)
+                .join('\n\n'),
+              executions,
             pendingActions,
             verification,
           }
@@ -962,7 +967,7 @@ export class AssistantService {
       },
     });
 
-    const confirmationText = buildWriteConfirmationText(execution);
+    const confirmationText = buildWriteConfirmationText(execution, confirmedAction.payload);
 
     await this.dependencies.conversationService.appendMessage({
       conversationId: confirmedAction.conversationId,
@@ -1186,6 +1191,25 @@ function buildCatalogFallbackReply(languageHint: 'ar' | 'en'): string {
   return 'The assistant is currently busy, so I fetched the catalog data directly.';
 }
 
+function buildPlanningRoundMessage(
+  content: string,
+  toolTurns: NonNullable<AssistantLlmCompletionRequest['toolTurns']>,
+): string {
+  if (toolTurns.length === 0) {
+    return content;
+  }
+
+  return [
+    content,
+    '',
+    'Planning continuation rules:',
+    '- Use the tool results above as authoritative.',
+    '- Do not repeat a successful read action with the same arguments.',
+    '- If the original request asks for a write, now produce the required write draft using the resolved record id.',
+    '- If the write cannot be performed safely, return no write action and explain the exact missing or ambiguous information.',
+  ].join('\n');
+}
+
 const HISTORY_MAX_MESSAGES = 10;
 const HISTORY_MAX_CHARS = 1_200;
 
@@ -1209,6 +1233,7 @@ export function buildSystemPrompt(now: Date, provider: AssistantLlmProvider['nam
     'Preserve user names and free text exactly as provided.',
     'Never invent ids, prices, orders, patients, doctors, clinics, or services.',
     'Order creation is not supported: there is no create_order tool. If the user asks to create/add a new order (e.g. "create order", "اعمل أوردر", "اضافة طلب"), reply clearly that order creation is unavailable and offer to search an existing order or update one instead, and return empty actions.',
+    'For workflow changes, use update_order with payload.status set to exactly one allowed status. Do not send workflow, workflowStatus, or service fields unless the user explicitly asked to change them.',
     'For update_order services, servicesMode defaults to "add" when omitted; use "replace" only when the caller explicitly intends full replacement.',
     'Worked example (Arabic): user says "عدّل أوردر سيف وضيف FMB على سنة 25" → first search_orders by patientName, then update_order with orderId and payload.creationData.services.',
     'Worked example (English): user says "Show overdue orders for Omar Khalil" → use search_orders with doctorName and overdue=true.',
@@ -1226,7 +1251,10 @@ export function buildSystemPrompt(now: Date, provider: AssistantLlmProvider['nam
   ].join('\n');
 }
 
-function buildWriteConfirmationText(execution: AssistantActionExecutionSummary): string {
+function buildWriteConfirmationText(
+  execution: AssistantActionExecutionSummary,
+  confirmedPayload: Record<string, unknown> = {},
+): string {
   if (execution.tool === 'create_patient') {
     const result = execution.result as
       | {
@@ -1258,25 +1286,40 @@ function buildWriteConfirmationText(execution: AssistantActionExecutionSummary):
   }
 
   if (execution.tool === 'update_order') {
+    const requestedPayload =
+      confirmedPayload.payload &&
+      typeof confirmedPayload.payload === 'object' &&
+      !Array.isArray(confirmedPayload.payload)
+        ? (confirmedPayload.payload as Record<string, unknown>)
+        : confirmedPayload;
     const result = execution.result as
       | {
           orderNumber?: string;
-          creationData?: { services?: Array<{ serviceId?: string; selectedTeeth?: number[] }> };
         }
       | undefined;
-    const services = result?.creationData?.services ?? [];
     const header = result?.orderNumber
       ? `✅ Order ${result.orderNumber} updated successfully.`
       : '✅ Order updated successfully.';
-    if (services.length === 0) {
+    const changes: string[] = [];
+    if (typeof requestedPayload.status === 'string') {
+      changes.push(`- **Workflow:** changed to **${requestedPayload.status}**`);
+    }
+    if (typeof requestedPayload.priority === 'string') {
+      changes.push(`- **Priority:** changed to **${requestedPayload.priority}**`);
+    }
+    if (typeof requestedPayload.notes === 'string') {
+      changes.push(`- **Notes:** updated`);
+    }
+    if (requestedPayload.dueDate !== undefined) {
+      changes.push(`- **Due date:** updated`);
+    }
+    if (requestedPayload.creationData !== undefined) {
+      changes.push(`- **Services/teeth:** updated`);
+    }
+    if (changes.length === 0) {
       return header;
     }
-    const serviceLines = services.map((service) => {
-      const label = service.serviceId ?? 'service';
-      const teeth = service.selectedTeeth?.length ? service.selectedTeeth.join(', ') : 'none';
-      return `- ${label}: teeth ${teeth}`;
-    });
-    return [header, ...serviceLines].join('\n');
+    return [header, '**Changes:**', ...changes].join('\n');
   }
 
   return `Action confirmed and executed: ${execution.tool}.`;

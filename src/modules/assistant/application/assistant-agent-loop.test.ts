@@ -24,13 +24,11 @@ const principal = {
 
 describe('runAgentLoop', () => {
   it('uses exactly one model call for simple read requests', async () => {
-    const completeRound = vi
-      .fn()
-      .mockResolvedValueOnce({
-        reply: 'Done',
-        actions: [{ id: 'a1', tool: 'search_orders', arguments: { overdue: true }, dependsOn: [] }],
-      })
-      .mockResolvedValueOnce({ reply: 'Done', actions: [] });
+    const completeRound = vi.fn().mockResolvedValueOnce({
+      reply: 'Done',
+      actions: [{ id: 'a1', tool: 'search_orders', arguments: { overdue: true }, dependsOn: [] }],
+    });
+
     const result = await runAgentLoop(
       {
         content: 'show overdue orders',
@@ -52,9 +50,9 @@ describe('runAgentLoop', () => {
       },
     );
 
-    expect(completeRound).toHaveBeenCalledTimes(2);
+    expect(completeRound).toHaveBeenCalledTimes(1);
     expect(result.pendingDrafts).toHaveLength(0);
-    expect(result.rounds).toBe(2);
+    expect(result.rounds).toBe(1);
   });
 
   it('for write intent, executes read then drafts write on next round', async () => {
@@ -149,11 +147,123 @@ describe('runAgentLoop', () => {
       },
     );
 
-    expect(completeRound).toHaveBeenCalledTimes(2);
+    expect(completeRound).toHaveBeenCalledTimes(1);
     expect(executeReadActions).toHaveBeenCalledTimes(1);
     expect(result.reply).toBe('Assistant planned tool execution.');
     expect(result.executions).toHaveLength(1);
-    expect(result.rounds).toBe(2);
+    expect(result.rounds).toBe(1);
+  });
+
+  it('creates a confirmed workflow draft from one unique search result', async () => {
+    const completeRound = vi.fn().mockResolvedValue({
+      reply: 'Preparing workflow update',
+      actions: [
+        {
+          id: 'a1',
+          tool: 'search_orders',
+          arguments: { patientName: 'Youssef' },
+          dependsOn: [],
+        },
+      ],
+    });
+
+    const result = await runAgentLoop(
+      {
+        content: 'Change workflow order patient name Youssef from review to design',
+        history: [],
+        principal,
+        maxRounds: 4,
+      },
+      {
+        completeRound,
+        actionPlanner: new ActionPlanner({ maxActionsPerMessage: 8, maxPlanningRounds: 4 }),
+        toolRegistry: buildAssistantToolRegistry(),
+        permissionGuard: new PermissionGuard(),
+        actionExecutor: {
+          executeReadActions: vi.fn().mockResolvedValue([
+            {
+              actionId: 'a1',
+              tool: 'search_orders',
+              status: 'executed',
+              result: { items: [{ id: 'order-1', status: 'Review' }] },
+            },
+          ]),
+          validateWriteActionDraft: vi.fn().mockResolvedValue({
+            orderId: 'order-1',
+            payload: { status: 'Design' },
+          }),
+        } as never,
+      },
+    );
+
+    expect(completeRound).toHaveBeenCalledTimes(1);
+    expect(result.pendingDrafts).toEqual([
+      expect.objectContaining({
+        tool: 'update_order',
+        arguments: { orderId: 'order-1', payload: { status: 'Design' } },
+      }),
+    ]);
+  });
+
+  it('creates the workflow draft from its matching search in a multi-action request', async () => {
+    const completeRound = vi.fn().mockResolvedValue({
+      reply: 'Preparing all requested actions',
+      actions: [
+        { id: 'doctor-search', tool: 'search_orders', arguments: { doctorName: 'Dina Khaled' }, dependsOn: [] },
+        { id: 'patient-details', tool: 'search_orders', arguments: { patientName: 'Tarek Fathy' }, dependsOn: [] },
+        { id: 'workflow-search', tool: 'search_orders', arguments: { patientName: 'Youssef' }, dependsOn: [] },
+      ],
+    });
+
+    const result = await runAgentLoop(
+      {
+        content:
+          'Get all orders for doctor Dina Khaled\nGet order details for patient Tarek Fathy\nChange workflow order patient name Youssef from review to design',
+        history: [],
+        principal,
+        maxRounds: 4,
+      },
+      {
+        completeRound,
+        actionPlanner: new ActionPlanner({ maxActionsPerMessage: 8, maxPlanningRounds: 4 }),
+        toolRegistry: buildAssistantToolRegistry(),
+        permissionGuard: new PermissionGuard(),
+        actionExecutor: {
+          executeReadActions: vi.fn().mockResolvedValue([
+            {
+              actionId: 'explicit-doctor-orders',
+              tool: 'search_orders',
+              status: 'executed',
+              result: { items: [{ id: 'doctor-order', status: 'Review' }, { id: 'doctor-order-2', status: 'Design' }] },
+            },
+            {
+              actionId: 'explicit-patient-details',
+              tool: 'search_orders',
+              status: 'executed',
+              result: { items: [{ id: 'patient-order', status: 'Review' }] },
+            },
+            {
+              actionId: 'explicit-workflow-search',
+              tool: 'search_orders',
+              status: 'executed',
+              result: { items: [{ id: 'workflow-order', status: 'Review' }] },
+            },
+          ]),
+          validateWriteActionDraft: vi.fn().mockResolvedValue({
+            orderId: 'workflow-order',
+            payload: { status: 'Design' },
+          }),
+        } as never,
+      },
+    );
+
+    expect(completeRound).toHaveBeenCalledTimes(1);
+    expect(result.pendingDrafts[0]).toEqual(
+      expect.objectContaining({
+        tool: 'update_order',
+        arguments: { orderId: 'workflow-order', payload: { status: 'Design' } },
+      }),
+    );
   });
 
   it('stops when max rounds are reached', async () => {

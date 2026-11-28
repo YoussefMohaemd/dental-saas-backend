@@ -189,6 +189,51 @@ describe('AssistantService', () => {
       throw new Error('Expected confirmation result');
     }
     expect(response.result.pendingActions).toHaveLength(1);
+    expect(response.result.executions).toEqual([]);
+  });
+
+  it('returns read results alongside a pending write confirmation', async () => {
+    const service = AssistantService.createForTests({
+      providerReply: {
+        reply: 'Preparing the requested actions',
+        actions: [
+          {
+            id: 'search-1',
+            tool: 'search_orders',
+            arguments: {},
+            dependsOn: [],
+          },
+          {
+            id: 'update-1',
+            tool: 'update_order',
+            arguments: {
+              orderId: 'ord-1',
+              payload: { status: 'Design' },
+            },
+            dependsOn: [],
+          },
+        ],
+      },
+    });
+
+    const conversation = await service.createConversation({
+      tenantId: '66f100000000000000000001',
+      userId: '66f1000000000000000000aa',
+      roles: ['staff'],
+    });
+    const response = await service.postMessage(principal(['staff']), {
+      conversationId: conversation.id,
+      content: 'Show orders and change the workflow',
+    });
+
+    expect(response.result.type).toBe('confirmation');
+    if (response.result.type !== 'confirmation') {
+      throw new Error('Expected confirmation result');
+    }
+    expect(response.result.pendingActions).toHaveLength(1);
+    expect(response.result.executions).toHaveLength(1);
+    expect(response.result.executions[0]?.tool).toBe('search_orders');
+    expect(response.result.text).toContain('Orders');
   });
 
   it('rejects plans that include more than one write action in a single message', async () => {
@@ -437,6 +482,10 @@ describe('AssistantService', () => {
     });
 
     expect(confirm.message).toContain('updated successfully');
+    expect(confirm.message).toContain('Workflow');
+    expect(confirm.message).toContain('Review');
+    expect(confirm.message).not.toContain('Services');
+    expect(confirm.message).not.toContain('teeth');
 
     await expect(
       service.confirmAction(principal(['staff']), {
