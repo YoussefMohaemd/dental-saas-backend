@@ -32,7 +32,8 @@ describe('buildAssistantToolRegistry', () => {
 
     expect(getOrderDetails.description).toContain('patient name');
     expect(getOrderDetails.description).toContain('unique order');
-    expect(getOrderDetails.argumentsHint).toContain('order number');
+    expect(getOrderDetails.argumentsHint).toContain('orderId');
+    expect(getOrderDetails.argumentsHint).toContain('patientName');
   });
 
   it('never exposes a create_order tool regardless of create tools flag', () => {
@@ -86,5 +87,22 @@ describe('buildAssistantToolRegistry', () => {
 
     expect(serviceProperties).toBeDefined();
     expect(serviceProperties).toHaveProperty('selectedTeeth');
+  });
+
+  it('registers generate_report as a read-only tool for business numbers', () => {
+    const report = buildAssistantToolRegistry().get('generate_report');
+
+    expect(report.operationType).toBe('read');
+    expect(report.requiresConfirmation).toBe(false);
+    expect(report.description).toContain('revenue');
+    expect(report.argumentsHint).toContain('this_month');
+  });
+
+  it('does not expose any create_order tool', () => {
+    const names = buildAssistantToolRegistry()
+      .list()
+      .map((tool) => tool.name);
+
+    expect(names).not.toContain('create_order');
   });
 });

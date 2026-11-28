@@ -191,13 +191,13 @@ describe('runSttEvalFromManifest', () => {
           category: 'mixed',
           audioPath: 'audio/mixed-1.m4a',
           reference: 'موعد checkup اليوم',
-          languageHint: 'auto',
+          languageHint: 'en',
         },
       ],
     });
     const transcriber = vi.fn((input: SttEvalTranscriberInput) => {
       expect(input.mimeType).toBe('audio/mp4');
-      expect(input.languageHint).toBe('auto');
+      expect(input.languageHint).toBe('en');
       return Promise.resolve('موعد checkup اليوم');
     });
 

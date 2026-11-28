@@ -287,6 +287,61 @@ const createClinicParameters: AssistantToolParameters = {
   additionalProperties: false,
 };
 
+const generateReportParameters: AssistantToolParameters = {
+  type: 'object',
+  properties: {
+    period: {
+      type: 'string',
+      enum: [
+        'today',
+        'this_week',
+        'this_month',
+        'last_month',
+        'this_year',
+        'last_30_days',
+        'all_time',
+      ],
+      description: 'Calendar period for the report (default this_month)',
+    },
+    from: { type: 'string', description: 'Custom start date YYYY-MM-DD (overrides period)' },
+    to: { type: 'string', description: 'Custom end date YYYY-MM-DD (overrides period)' },
+    doctorName: {
+      type: 'string',
+      description: 'Limit the report to one doctor (Arabic or English)',
+    },
+    clinicName: {
+      type: 'string',
+      description: 'Limit the report to one clinic (Arabic or English)',
+    },
+    patientName: {
+      type: 'string',
+      description: 'Limit the report to one patient (Arabic or English)',
+    },
+    status: {
+      type: 'array',
+      items: {
+        type: 'string',
+        enum: [
+          'New',
+          'Review',
+          'Design',
+          'Production',
+          'Quality Check',
+          'Ready',
+          'Completed',
+          'Cancelled',
+        ],
+      },
+    },
+    groupBy: {
+      type: 'string',
+      enum: ['doctor', 'clinic', 'status', 'restoration'],
+      description: 'Break the totals down by this dimension',
+    },
+  },
+  additionalProperties: false,
+};
+
 const ASSISTANT_TOOLS: AssistantToolDefinition[] = [
   createTool(
     'search_orders',
@@ -296,6 +351,15 @@ const ASSISTANT_TOOLS: AssistantToolDefinition[] = [
     ['orders.read'],
     { domain: 'orders', action: 'search' },
     searchOrdersParameters,
+  ),
+  createTool(
+    'generate_report',
+    'Compute business numbers (totals, revenue/earnings, billed vs unbilled, order counts, cancelled value, overdue count) for a period and optionally one doctor/clinic/patient. Use this for any request like "total earnings this month", "report for Dr X", "how much did we make"; use search_orders only when the user wants the list of orders itself',
+    '{"period"?: "today"|"this_week"|"this_month"|"last_month"|"this_year"|"last_30_days"|"all_time" (default this_month), "from"?: YYYY-MM-DD, "to"?: YYYY-MM-DD, "doctorName"?: string, "clinicName"?: string, "patientName"?: string, "status"?: string[], "groupBy"?: "doctor"|"clinic"|"status"|"restoration"}',
+    'read',
+    ['orders.read'],
+    { domain: 'orders', action: 'report' },
+    generateReportParameters,
   ),
   createTool(
     'get_order_details',

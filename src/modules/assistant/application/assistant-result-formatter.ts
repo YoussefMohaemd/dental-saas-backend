@@ -36,6 +36,8 @@ function formatExecution(execution: AssistantActionExecutionSummary): string {
       return formatCompany((result as { profile: AssistantCompanyProfileRecord | null }).profile);
     case 'get_submission_standards':
       return formatSubmissionStandards((result as { standards: string[] }).standards);
+    case 'generate_report':
+      return formatReport(result as ReportResult);
     case 'search_orders':
       return formatList('Orders', result, (row) => {
         const due = shortDate(row.dueDate);
@@ -141,6 +143,66 @@ function formatSubmissionStandards(standards: readonly string[]): string {
   }
 
   return ['### Submission standards', ...standards.map((item) => `- ${item}`)].join('\n');
+}
+
+interface ReportResult {
+  period: string;
+  filters: { doctor?: string; clinic?: string; patient?: string };
+  totals: {
+    orders: number;
+    activeOrders: number;
+    revenue: number;
+    billedAmount: number;
+    unbilledAmount: number;
+    averageOrderValue: number;
+    cancelledOrders: number;
+    cancelledValue: number;
+    overdueOrders: number;
+  };
+  byStatus: Record<string, number>;
+  groupBy?: string;
+  groups?: Array<{ key: string; orders: number; revenue: number }>;
+}
+
+function formatReport(report: ReportResult): string {
+  const scope = [report.filters.doctor, report.filters.clinic, report.filters.patient]
+    .filter((value): value is string => Boolean(value))
+    .join(' · ');
+  const t = report.totals;
+  const lines = [
+    `### 📊 Report — ${report.period}${scope ? ` (${scope})` : ''}`,
+    '',
+    `**Total revenue: ${money(t.revenue)}**`,
+    '',
+    '| Metric | Value |',
+    '| --- | --- |',
+    `| Orders (excluding cancelled) | ${t.activeOrders} |`,
+    `| Billed | ${money(t.billedAmount)} |`,
+    `| Not billed yet | ${money(t.unbilledAmount)} |`,
+    `| Average order value | ${money(t.averageOrderValue)} |`,
+    `| Cancelled orders | ${t.cancelledOrders} (${money(t.cancelledValue)} lost) |`,
+    `| Overdue open orders | ${t.overdueOrders} |`,
+  ];
+  const statuses = Object.entries(report.byStatus);
+  if (statuses.length > 0) {
+    lines.push('', `**By status:** ${statuses.map(([k, v]) => `${k} ${v}`).join(' · ')}`);
+  }
+  if (report.groups && report.groups.length > 0) {
+    lines.push(
+      '',
+      `**By ${report.groupBy}**`,
+      '',
+      '| Name | Orders | Revenue |',
+      '| --- | --- | --- |',
+    );
+    for (const group of report.groups) {
+      lines.push(`| ${group.key} | ${group.orders} | ${money(group.revenue)} |`);
+    }
+  }
+  if (t.orders === 0) {
+    lines.push('', '_No orders found for this period._');
+  }
+  return lines.join('\n');
 }
 
 function formatList(title: string, result: unknown, line: (row: Row) => string): string {

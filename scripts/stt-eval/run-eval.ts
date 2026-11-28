@@ -12,7 +12,7 @@ import {
   type SttEvalSample,
 } from './wer';
 
-const LANGUAGE_HINTS = ['auto', 'ar', 'en', 'mixed'] as const;
+const LANGUAGE_HINTS = ['ar', 'en'] as const;
 const MIME_TYPES_BY_EXTENSION: Readonly<Record<string, string>> = {
   '.m4a': 'audio/mp4',
   '.mp4': 'audio/mp4',
@@ -239,7 +239,7 @@ function inferAudioMimeType(audioPath: string): string {
 }
 
 function defaultLanguageHint(category: SttEvalCategory): SttLanguageHint {
-  return category === 'ar' || category === 'en' || category === 'mixed' ? category : 'auto';
+  return category === 'en' ? 'en' : 'ar';
 }
 
 function formatCategoryLine(label: string, report: SttEvalReport['overall']): string {

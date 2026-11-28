@@ -582,6 +582,11 @@ export class MongooseOrdersRepository implements OrderRepository {
 
     if (query.duration !== undefined) {
       filter.receivedAt = buildDurationRange(query.duration);
+    } else if (query.receivedFrom !== undefined || query.receivedTo !== undefined) {
+      filter.receivedAt = {
+        ...(query.receivedFrom !== undefined ? { $gte: query.receivedFrom } : {}),
+        ...(query.receivedTo !== undefined ? { $lte: query.receivedTo } : {}),
+      };
     }
 
     if (query.serviceIds.length > 0) {

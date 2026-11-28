@@ -123,6 +123,98 @@ const searchOrdersArgsSchema = z
   })
   .strict();
 
+const REPORT_PERIOD_VALUES = [
+  'today',
+  'this_week',
+  'this_month',
+  'last_month',
+  'this_year',
+  'last_30_days',
+  'all_time',
+] as const;
+
+const generateReportArgsSchema = z
+  .object({
+    period: z.enum(REPORT_PERIOD_VALUES).default('this_month'),
+    from: z.string().trim().min(1).optional(),
+    to: z.string().trim().min(1).optional(),
+    doctorName: z.string().trim().min(1).optional(),
+    clinicName: z.string().trim().min(1).optional(),
+    patientName: z.string().trim().min(1).optional(),
+    status: z.array(z.enum(ORDER_STATUS_VALUES)).default([]),
+    groupBy: z.enum(['doctor', 'clinic', 'status', 'restoration']).optional(),
+  })
+  .strict();
+
+function resolveReportWindow(
+  args: {
+    period: (typeof REPORT_PERIOD_VALUES)[number];
+    from?: string | undefined;
+    to?: string | undefined;
+  },
+  now: Date,
+): { from?: Date; to?: Date; label: string } {
+  if (args.from !== undefined || args.to !== undefined) {
+    const from = args.from !== undefined ? new Date(args.from) : undefined;
+    const to = args.to !== undefined ? new Date(args.to) : undefined;
+    if ((from && Number.isNaN(from.getTime())) || (to && Number.isNaN(to.getTime()))) {
+      throw new ApplicationError({
+        message: 'from/to must be valid dates (YYYY-MM-DD)',
+        statusCode: 400,
+        code: APPLICATION_ERROR_CODES.VALIDATION_ERROR,
+        expose: true,
+      });
+    }
+    if (to) {
+      to.setHours(23, 59, 59, 999);
+    }
+    return {
+      ...(from ? { from } : {}),
+      ...(to ? { to } : {}),
+      label: `${args.from ?? '…'} → ${args.to ?? '…'}`,
+    };
+  }
+
+  const startOfDay = new Date(now);
+  startOfDay.setHours(0, 0, 0, 0);
+  switch (args.period) {
+    case 'today':
+      return { from: startOfDay, to: now, label: 'today' };
+    case 'this_week': {
+      const from = new Date(startOfDay);
+      from.setDate(from.getDate() - from.getDay());
+      return { from, to: now, label: 'this week' };
+    }
+    case 'this_month':
+      return {
+        from: new Date(now.getFullYear(), now.getMonth(), 1),
+        to: now,
+        label: 'this month',
+      };
+    case 'last_month':
+      return {
+        from: new Date(now.getFullYear(), now.getMonth() - 1, 1),
+        to: new Date(now.getFullYear(), now.getMonth(), 0, 23, 59, 59, 999),
+        label: 'last month',
+      };
+    case 'this_year':
+      return { from: new Date(now.getFullYear(), 0, 1), to: now, label: 'this year' };
+    case 'last_30_days': {
+      const from = new Date(startOfDay);
+      from.setDate(from.getDate() - 30);
+      return { from, to: now, label: 'last 30 days' };
+    }
+    case 'all_time':
+      return { label: 'all time' };
+  }
+}
+
+interface ReportGroupRow {
+  key: string;
+  orders: number;
+  revenue: number;
+}
+
 const OPEN_ORDER_STATUSES: Array<(typeof ORDER_STATUS_VALUES)[number]> = ORDER_STATUS_VALUES.filter(
   (status) => status !== 'Completed' && status !== 'Cancelled',
 );
@@ -544,6 +636,122 @@ export class AssistantActionExecutor {
                 overdueTotalItems: items.length,
               }
             : meta,
+        },
+      };
+    }
+
+    if (action.tool === 'generate_report') {
+      const args = this.parseStrictToolArgs(
+        generateReportArgsSchema,
+        action.arguments,
+        action.tool,
+      );
+      const window = resolveReportWindow(args, new Date());
+      const entitySearch = args.patientName ?? args.doctorName ?? args.clinicName ?? undefined;
+      const result = await this.listOrdersAcrossAllPages(
+        {
+          scope: context.scope,
+          ...(entitySearch ? { search: entitySearch } : {}),
+          sortBy: 'receivedAt' as const,
+          sortDirection: 'desc' as const,
+          statuses: args.status,
+          serviceIds: [],
+          ...(window.from ? { receivedFrom: window.from } : {}),
+          ...(window.to ? { receivedTo: window.to } : {}),
+        },
+        { page: 1, pageSize: 100 },
+      );
+
+      const orders = result.items.filter((item) => {
+        if (args.doctorName && !matchesBilingualEntityName(args.doctorName, item.doctorName)) {
+          return false;
+        }
+        if (args.clinicName && !matchesBilingualEntityName(args.clinicName, item.clinicName)) {
+          return false;
+        }
+        if (args.patientName && !matchesBilingualEntityName(args.patientName, item.patientName)) {
+          return false;
+        }
+        return true;
+      });
+
+      const cancelled = orders.filter((order) => order.status === 'Cancelled');
+      const active = orders.filter((order) => order.status !== 'Cancelled');
+      const sum = (rows: typeof orders, pick: (row: (typeof orders)[number]) => number): number =>
+        Math.round(rows.reduce((total, row) => total + pick(row), 0) * 100) / 100;
+      const now = Date.now();
+      const overdue = active.filter(
+        (order) => order.status !== 'Completed' && new Date(order.dueDate).getTime() < now,
+      );
+      const revenue = sum(active, (order) => order.amount);
+      const billedAmount = sum(
+        active.filter((order) => order.billed),
+        (order) => order.billedAmount ?? order.amount,
+      );
+
+      const groupKeyOf = (order: (typeof orders)[number]): string => {
+        switch (args.groupBy) {
+          case 'doctor':
+            return order.doctorName || '—';
+          case 'clinic':
+            return order.clinicName || '—';
+          case 'status':
+            return order.status;
+          case 'restoration':
+            return order.restoration;
+          default:
+            return '';
+        }
+      };
+      const groups = new Map<string, ReportGroupRow>();
+      if (args.groupBy) {
+        for (const order of active) {
+          const key = groupKeyOf(order);
+          const row = groups.get(key) ?? { key, orders: 0, revenue: 0 };
+          row.orders += 1;
+          row.revenue += order.amount;
+          groups.set(key, row);
+        }
+      }
+
+      const byStatus: Record<string, number> = {};
+      for (const order of orders) {
+        byStatus[order.status] = (byStatus[order.status] ?? 0) + 1;
+      }
+
+      return {
+        actionId: action.id,
+        tool: action.tool,
+        status: 'executed',
+        result: {
+          period: window.label,
+          filters: {
+            ...(args.doctorName ? { doctor: args.doctorName } : {}),
+            ...(args.clinicName ? { clinic: args.clinicName } : {}),
+            ...(args.patientName ? { patient: args.patientName } : {}),
+          },
+          totals: {
+            orders: orders.length,
+            activeOrders: active.length,
+            revenue,
+            billedAmount,
+            unbilledAmount: Math.round((revenue - billedAmount) * 100) / 100,
+            averageOrderValue:
+              active.length > 0 ? Math.round((revenue / active.length) * 100) / 100 : 0,
+            cancelledOrders: cancelled.length,
+            cancelledValue: sum(cancelled, (order) => order.amount),
+            overdueOrders: overdue.length,
+          },
+          byStatus,
+          ...(args.groupBy
+            ? {
+                groupBy: args.groupBy,
+                groups: [...groups.values()]
+                  .map((row) => ({ ...row, revenue: Math.round(row.revenue * 100) / 100 }))
+                  .sort((a, b) => b.revenue - a.revenue)
+                  .slice(0, 15),
+              }
+            : {}),
         },
       };
     }

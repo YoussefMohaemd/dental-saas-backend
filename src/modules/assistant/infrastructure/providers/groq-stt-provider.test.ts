@@ -30,38 +30,6 @@ describe('GroqSttProvider', () => {
     expect(body.get('language')).toBe(language);
   });
 
-  it('does not send language to Groq for auto and mixed modes', async () => {
-    const fetchMock = vi.fn().mockImplementation(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ text: 'ok' }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        }),
-      ),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-    const provider = new GroqSttProvider({ apiKey: 'test-key', model: 'whisper-large-v3' });
-
-    await provider.transcribe({
-      audio: Buffer.from('audio'),
-      mimeType: 'audio/webm',
-      language: 'mixed',
-      vocabulary: [],
-    });
-    await provider.transcribe({
-      audio: Buffer.from('audio'),
-      mimeType: 'audio/webm',
-      language: 'auto',
-      vocabulary: [],
-    });
-
-    const [mixedCall, autoCall] = fetchMock.mock.calls as Array<[string, RequestInit]>;
-    const mixedBody = mixedCall?.[1].body as FormData;
-    const autoBody = autoCall?.[1].body as FormData;
-    expect(mixedBody.get('language')).toBeNull();
-    expect(autoBody.get('language')).toBeNull();
-  });
-
   it('does not send vocabulary to Groq', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ text: 'ok' }), {

@@ -80,6 +80,9 @@ export interface OrderListQuery {
   statuses: OrderStatus[];
   duration?: 'today' | 'week' | 'month' | '2-months' | '3-months' | '6-months' | undefined;
   serviceIds: string[];
+  /** Explicit received-date window (inclusive). Ignored when `duration` is set. */
+  receivedFrom?: Date | undefined;
+  receivedTo?: Date | undefined;
 }
 
 export interface OrderWritePayload {

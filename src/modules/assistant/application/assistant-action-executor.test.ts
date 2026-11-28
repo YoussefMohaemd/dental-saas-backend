@@ -744,7 +744,12 @@ describe('AssistantActionExecutor', () => {
       clinicService: {} as never,
       catalogRepository: {
         listServices: vi.fn().mockResolvedValue([
-          { serviceId: 'treatment-plan', name: 'Treatment Plan', basePrice: 100, scanRequirements: [] },
+          {
+            serviceId: 'treatment-plan',
+            name: 'Treatment Plan',
+            basePrice: 100,
+            scanRequirements: [],
+          },
           { serviceId: 'fmb', name: 'FMB', basePrice: 200, scanRequirements: [] },
         ]),
       } as never,
@@ -779,7 +784,9 @@ describe('AssistantActionExecutor', () => {
     expect(replaceSubOrders).toHaveBeenCalledWith(
       '66f100000000000000000778',
       expect.arrayContaining([
-        expect.objectContaining({ creationData: expect.objectContaining({ serviceId: 'treatment-plan' }) }),
+        expect.objectContaining({
+          creationData: expect.objectContaining({ serviceId: 'treatment-plan' }),
+        }),
         expect.objectContaining({ creationData: expect.objectContaining({ serviceId: 'fmb' }) }),
       ]),
       context.scope,
@@ -809,7 +816,11 @@ describe('AssistantActionExecutor', () => {
       doctorService: {} as never,
       clinicService: {} as never,
       catalogRepository: {
-        listServices: vi.fn().mockResolvedValue([{ serviceId: 'fmb', name: 'FMB', basePrice: 300, scanRequirements: [] }]),
+        listServices: vi
+          .fn()
+          .mockResolvedValue([
+            { serviceId: 'fmb', name: 'FMB', basePrice: 300, scanRequirements: [] },
+          ]),
       } as never,
     });
 
@@ -859,7 +870,12 @@ describe('AssistantActionExecutor', () => {
       clinicService: {} as never,
       catalogRepository: {
         listServices: vi.fn().mockResolvedValue([
-          { serviceId: 'treatment-plan', name: 'Treatment Plan', basePrice: 100, scanRequirements: [] },
+          {
+            serviceId: 'treatment-plan',
+            name: 'Treatment Plan',
+            basePrice: 100,
+            scanRequirements: [],
+          },
           { serviceId: 'fmb', name: 'FMB', basePrice: 200, scanRequirements: [] },
         ]),
       } as never,
@@ -958,5 +974,125 @@ describe('AssistantActionExecutor', () => {
       }),
     );
     expect(listOrders).toHaveBeenCalled();
+  });
+
+  describe('generate_report', () => {
+    const readTool = {
+      name: 'generate_report',
+      description: 'Report',
+      argumentsHint: '{}',
+      operationType: 'read',
+      requiredCapabilities: [],
+      capabilityMatchMode: 'all',
+      requiresConfirmation: false,
+      timeoutMs: 20000,
+      auditMetadata: { domain: 'orders', action: 'report' },
+    } as const;
+
+    const future = new Date(Date.now() + 86_400_000 * 10).toISOString();
+    const past = new Date(Date.now() - 86_400_000 * 10).toISOString();
+    const orders = [
+      {
+        id: '1',
+        orderNumber: 'A1',
+        status: 'Completed',
+        amount: 100,
+        billed: true,
+        billedAmount: 100,
+        doctorName: 'Omar Khalil',
+        clinicName: 'Smile',
+        restoration: 'Crown',
+        dueDate: past,
+      },
+      {
+        id: '2',
+        orderNumber: 'A2',
+        status: 'Production',
+        amount: 250.5,
+        billed: false,
+        doctorName: 'Omar Khalil',
+        clinicName: 'Smile',
+        restoration: 'Bridge',
+        dueDate: past,
+      },
+      {
+        id: '3',
+        orderNumber: 'A3',
+        status: 'New',
+        amount: 50,
+        billed: false,
+        doctorName: 'Sara Ali',
+        clinicName: 'Bright',
+        restoration: 'Crown',
+        dueDate: future,
+      },
+      {
+        id: '4',
+        orderNumber: 'A4',
+        status: 'Cancelled',
+        amount: 999,
+        billed: false,
+        doctorName: 'Omar Khalil',
+        clinicName: 'Smile',
+        restoration: 'Crown',
+        dueDate: past,
+      },
+    ];
+
+    async function run(args: Record<string, unknown>) {
+      const listOrders = vi.fn().mockResolvedValue({
+        items: orders,
+        meta: { totalItems: orders.length, page: 1, pageSize: 100, totalPages: 1 },
+      });
+      const executor = new AssistantActionExecutor({
+        ordersService: { listOrders } as never,
+        patientService: {} as never,
+        doctorService: {} as never,
+        clinicService: {} as never,
+        catalogRepository: {} as never,
+      });
+      const [execution] = await executor.executeReadActions(
+        [{ id: 'r1', tool: 'generate_report', arguments: args, dependsOn: [] }],
+        new Map([['r1', readTool as never]]),
+        context,
+      );
+      return { execution, listOrders };
+    }
+
+    it('returns real totals, excluding cancelled orders from revenue', async () => {
+      const { execution, listOrders } = await run({ period: 'this_month' });
+
+      expect(execution?.status).toBe('executed');
+      const result = execution?.result as {
+        totals: Record<string, number>;
+      };
+      expect(result.totals.revenue).toBe(400.5);
+      expect(result.totals.activeOrders).toBe(3);
+      expect(result.totals.billedAmount).toBe(100);
+      expect(result.totals.unbilledAmount).toBe(300.5);
+      expect(result.totals.cancelledOrders).toBe(1);
+      expect(result.totals.cancelledValue).toBe(999);
+      expect(result.totals.overdueOrders).toBe(1);
+      const query = listOrders.mock.calls[0]?.[0] as { receivedFrom?: Date; receivedTo?: Date };
+      expect(query.receivedFrom).toBeInstanceOf(Date);
+      expect(query.receivedFrom?.getDate()).toBe(1);
+    });
+
+    it('limits the report to one doctor and groups by clinic', async () => {
+      const { execution } = await run({ doctorName: 'Omar Khalil', groupBy: 'clinic' });
+      const result = execution?.result as {
+        totals: Record<string, number>;
+        groups: Array<{ key: string; orders: number; revenue: number }>;
+      };
+
+      expect(result.totals.revenue).toBe(350.5);
+      expect(result.groups).toEqual([{ key: 'Smile', orders: 2, revenue: 350.5 }]);
+    });
+
+    it('rejects invalid custom dates instead of guessing', async () => {
+      const { execution } = await run({ from: 'not-a-date' });
+
+      expect(execution?.status).toBe('failed');
+    });
   });
 });
