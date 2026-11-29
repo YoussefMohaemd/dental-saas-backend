@@ -10,7 +10,12 @@ import {
   InMemoryAssistantConversationRepository,
   InMemoryAssistantPendingActionRepository,
 } from '../infrastructure/persistence/in-memory-assistant-repositories';
-import { AssistantService, buildSystemPrompt } from './assistant-service';
+import {
+  AssistantService,
+  buildConversationalFallbackReply,
+  buildSystemPrompt,
+  shouldUseAssistantTools,
+} from './assistant-service';
 
 function principal(roles: string[]) {
   return {
@@ -31,6 +36,21 @@ function principal(roles: string[]) {
 }
 
 describe('AssistantService', () => {
+  it('skips tool planning for entity field clarification questions', () => {
+    expect(shouldUseAssistantTools('ايه البيانات اللي محتاجها عشان أعمل كلينيت جديدة؟')).toBe(false);
+    expect(shouldUseAssistantTools('show me all clinics')).toBe(true);
+    expect(shouldUseAssistantTools('create a clinic named Dental Care 3')).toBe(true);
+  });
+
+  it('builds a useful Arabic fallback when the AI provider is unavailable', () => {
+    expect(
+      buildConversationalFallbackReply(
+        'ايه البيانات اللي محتاجها عشان أعمل كلينيت جديدة؟',
+        'ar',
+      ),
+    ).toContain('اسم العيادة');
+  });
+
   it('uses native function-calling guidance for Gemini without the JSON-only contract', () => {
     const prompt = buildSystemPrompt(new Date('2026-01-01T00:00:00.000Z'), 'gemini');
 
@@ -51,6 +71,19 @@ describe('AssistantService', () => {
     expect(prompt).toContain('resolve names with search tools before write actions');
     expect(prompt).toContain('Preserve user names and free text exactly as provided');
     expect(prompt).toContain('Never invent ids');
+  });
+
+  it('requires English backend values without changing supplied numbers or contact data', () => {
+    const prompt = buildSystemPrompt(new Date('2026-01-01T00:00:00.000Z'), 'gemini');
+
+    expect(prompt).toContain('Translate Arabic field values into English backend values');
+    expect(prompt).toContain('Preserve every supplied digit, phone number, email, address, and city');
+  });
+
+  it('keeps missing-field clarification turns connected to the original request', () => {
+    const prompt = buildSystemPrompt(new Date('2026-01-01T00:00:00.000Z'), 'gemini');
+
+    expect(prompt).toContain('Merge a reply to a clarification with the original request');
   });
 
   it('instructs the planner to split independent user asks into multiple actions', () => {
@@ -662,18 +695,18 @@ describe('AssistantService', () => {
     expect(response.result.text).toContain('Here is what I can help with.');
   });
 
-  it('propagates timeout when model times out instead of deterministic fallback', async () => {
+  it('returns a useful fallback without retrying a no-tool timeout', async () => {
+    const timeoutError = new ApplicationError({
+      message: 'Assistant model request timed out',
+      statusCode: 504,
+      code: APPLICATION_ERROR_CODES.INTERNAL_ERROR,
+      expose: true,
+    });
+    const completePlan = vi.fn().mockRejectedValue(timeoutError);
     const service = AssistantService.create({
       provider: {
         name: 'groq',
-        completePlan: async () => {
-          throw new ApplicationError({
-            message: 'Assistant model request timed out',
-            statusCode: 504,
-            code: APPLICATION_ERROR_CODES.INTERNAL_ERROR,
-            expose: true,
-          });
-        },
+        completePlan,
       },
       conversationRepository: {
         create: async () => ({
@@ -776,12 +809,18 @@ describe('AssistantService', () => {
       roles: ['admin'],
     });
 
-    await expect(
-      service.postMessage(principal(['admin']), {
-        conversationId: conversation.id,
-        content: 'هاتلي الاوردرات الي عند دكتور Omar Khalil',
-      }),
-    ).rejects.toThrow('Assistant model request timed out');
+    const response = await service.postMessage(principal(['admin']), {
+      conversationId: conversation.id,
+      content: 'إيه البيانات اللي محتاجها عشان أعمل كلينك جديدة؟',
+      languageHint: 'ar',
+    });
+
+    expect(response.result.type).toBe('text');
+    if (response.result.type !== 'text') {
+      throw new Error('Expected text result');
+    }
+    expect(response.result.text).toContain('اسم العيادة');
+    expect(completePlan).toHaveBeenCalledTimes(1);
   });
 
   it('returns deterministic catalog fallback when model times out on catalog intents', async () => {

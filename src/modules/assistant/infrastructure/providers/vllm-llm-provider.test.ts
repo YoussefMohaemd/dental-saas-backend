@@ -59,4 +59,36 @@ describe('VllmAssistantLlmProvider', () => {
     expect(body.messages.some((message) => message.role === 'assistant' && Array.isArray(message.tool_calls))).toBe(true);
     expect(body.messages.some((message) => message.role === 'tool' && typeof message.tool_call_id === 'string')).toBe(true);
   });
+
+  it('returns plain assistant content as a text reply', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            choices: [{ message: { content: 'اذكر اسم العيادة والمدينة.' } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      ),
+    );
+
+    const provider = new VllmAssistantLlmProvider({
+      model: 'test-model',
+      baseUrl: 'http://localhost:8000/v1',
+      timeoutMs: 1_000,
+    });
+
+    await expect(
+      provider.completePlan({
+        userMessage: 'ما البيانات المطلوبة؟',
+        systemPrompt: 'system',
+        tools: buildAssistantToolRegistry().list(),
+        languageHint: 'ar',
+      }),
+    ).resolves.toEqual({
+      reply: 'اذكر اسم العيادة والمدينة.',
+      actions: [],
+    });
+  });
 });

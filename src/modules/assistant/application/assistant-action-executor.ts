@@ -333,6 +333,22 @@ const createPatientAssistantPayloadSchema = z
   })
   .strict();
 
+const createDoctorAssistantPayloadSchema = z
+  .object({
+    name: z.string().trim().min(1),
+    gender: z.enum(['M', 'F']).optional(),
+    specialty: z.string().trim().min(1),
+    clinicId: z.string().trim().min(1).optional(),
+    clinicName: z.string().trim().min(1).optional(),
+    email: z.string().trim().email(),
+    phone: z.string().trim().min(1),
+    joinedDate: z.coerce.date(),
+  })
+  .refine((value) => value.clinicId !== undefined || value.clinicName !== undefined, {
+    message: 'clinicId or clinicName is required',
+  })
+  .strict();
+
 export class AssistantActionExecutor {
   public constructor(private readonly dependencies: AssistantActionExecutorDependencies) {}
 
@@ -398,14 +414,30 @@ export class AssistantActionExecutor {
 
     if (input.toolName === 'create_doctor') {
       const args = this.parseStrictToolArgs(createEntityArgsSchema, input.payload, input.toolName);
-      this.parseStrictToolArgs(createDoctorBodySchema, args.payload, 'create_doctor.payload');
+      const payload = this.parseStrictToolArgs(
+        createDoctorAssistantPayloadSchema,
+        args.payload,
+        'create_doctor.payload',
+      );
+      const clinicId = await this.resolveClinicId(
+        payload.clinicId,
+        payload.clinicName,
+        input.context.scope,
+      );
+      const { clinicName: _clinicName, ...doctorPayload } = payload;
+      this.parseStrictToolArgs(
+        createDoctorBodySchema,
+        { ...doctorPayload, clinicId },
+        'create_doctor.payload',
+      );
       return input.payload;
     }
 
     if (input.toolName === 'create_clinic') {
       const args = this.parseStrictToolArgs(createEntityArgsSchema, input.payload, input.toolName);
-      this.parseStrictToolArgs(createClinicBodySchema, args.payload, 'create_clinic.payload');
-      return input.payload;
+      const payload = normalizeSpokenClinicPayload(args.payload);
+      this.parseStrictToolArgs(createClinicBodySchema, payload, 'create_clinic.payload');
+      return { ...input.payload, payload };
     }
 
     if (input.toolName === 'update_patient') {
@@ -940,9 +972,16 @@ export class AssistantActionExecutor {
     }
 
     if (input.toolName === 'create_doctor') {
+      const payload = this.parseStrictToolArgs(
+        createDoctorAssistantPayloadSchema,
+        args.payload,
+        'create_doctor.payload',
+      );
+      const clinicId = await this.resolveClinicId(payload.clinicId, payload.clinicName, scope);
+      const { clinicName: _clinicName, ...doctorPayload } = payload;
       const body = this.parseStrictToolArgs(
         createDoctorBodySchema,
-        args.payload,
+        { ...doctorPayload, clinicId },
         'create_doctor.payload',
       );
       const result = await this.dependencies.doctorService.createDoctor(body, scope);
@@ -951,7 +990,7 @@ export class AssistantActionExecutor {
 
     const body = this.parseStrictToolArgs(
       createClinicBodySchema,
-      args.payload,
+      normalizeSpokenClinicPayload(args.payload),
       'create_clinic.payload',
     );
     const result = await this.dependencies.clinicService.createClinic(body, scope);
@@ -2129,4 +2168,24 @@ function stripUndefined<T extends Record<string, unknown>>(value: T): T {
   return Object.fromEntries(
     Object.entries(value).filter(([, propertyValue]) => propertyValue !== undefined),
   ) as T;
+}
+
+function normalizeSpokenClinicPayload(payload: Record<string, unknown>): Record<string, unknown> {
+  const normalized = { ...payload };
+  if (typeof normalized.phone === 'string') {
+    normalized.phone = normalizeSpokenDigits(normalized.phone);
+  }
+  if (typeof normalized.email === 'string') {
+    normalized.email = normalized.email
+      .replace(/\s*@\s*/g, '@')
+      .replace(/\s*\.\s*/g, '.')
+      .trim();
+  }
+  return normalized;
+}
+
+function normalizeSpokenDigits(value: string): string {
+  return value
+    .replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit)))
+    .replace(/\s+/g, '');
 }

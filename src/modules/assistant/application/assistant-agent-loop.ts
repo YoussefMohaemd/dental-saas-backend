@@ -8,6 +8,10 @@ import { type AssistantToolRegistry } from './tool-registry';
 import { type AssistantPlanAction } from '../domain/assistant.types';
 import { type AssistantPrincipalContext } from './assistant-service';
 import { resolveRoleCapabilities } from '../../auth/application/authorization-policy';
+import {
+  APPLICATION_ERROR_CODES,
+  ApplicationError,
+} from '../../../shared/application/errors/application-error';
 
 interface AgentLoopInput {
   content: string;
@@ -61,10 +65,12 @@ export async function runAgentLoop(
       actions: completion.actions,
     }).actions;
     const explicitMultiActionPlan = buildExplicitMultiActionPlan(input.content);
-    const normalizedActions = (explicitMultiActionPlan ?? plannedActions).map((action) => ({
-      ...action,
-      arguments: normalizeModelToolArguments(action.arguments),
-    }));
+    const normalizedActions = (explicitMultiActionPlan ?? plannedActions)
+      .map((action) => ({
+        ...action,
+        arguments: normalizeModelToolArguments(action.arguments),
+      }))
+      .filter((action) => isRequestedCatalogRead(input.content, action.tool));
     calls.push({ round, plan: normalizedActions, latencyMs: Date.now() - startedAt });
 
     const toolByActionId = new Map<string, ReturnType<AssistantToolRegistry['get']>>();
@@ -151,14 +157,34 @@ export async function runAgentLoop(
 
     const [writeAction] = writeActions;
     if (writeAction) {
-      const normalizedPayload = await deps.actionExecutor.validateWriteActionDraft({
-        toolName: writeAction.tool,
-        payload: writeAction.arguments,
-        context: {
-          scope: input.principal.scope,
-          tenantId: input.principal.tenantId,
-        },
-      });
+      let normalizedPayload: Record<string, unknown>;
+      try {
+        normalizedPayload = await deps.actionExecutor.validateWriteActionDraft({
+          toolName: writeAction.tool,
+          payload: writeAction.arguments,
+          context: {
+            scope: input.principal.scope,
+            tenantId: input.principal.tenantId,
+          },
+        });
+      } catch (error) {
+        const validationResult = buildValidationToolResult(writeAction.tool, error);
+        if (validationResult) {
+          toolTurns.push({
+            calls: [writeAction],
+            results: [
+              {
+                actionId: writeAction.id,
+                tool: writeAction.tool,
+                ok: false,
+                payload: validationResult,
+              },
+            ],
+          });
+          continue;
+        }
+        throw error;
+      }
       pendingDrafts.push({
         ...writeAction,
         arguments: normalizedPayload,
@@ -167,6 +193,21 @@ export async function runAgentLoop(
     }
 
     if (normalizedActions.length === 0) {
+      if (plannedActions.length > 0) {
+        toolTurns.push({
+          calls: plannedActions,
+          results: plannedActions.map((action) => ({
+            actionId: action.id,
+            tool: action.tool,
+            ok: false,
+            payload: {
+              message:
+                'This action was not relevant to the user request and was not executed. Respond directly to the user without tools.',
+            },
+          })),
+        });
+        continue;
+      }
       return { reply: lastReply, executions, pendingDrafts, rounds: round, calls };
     }
 
@@ -228,9 +269,53 @@ function hasWriteIntent(content: string): boolean {
   const normalized = content.toLowerCase();
   return /(create|update|change|edit|add|remove|delete|set|move|assign|modify)\b/.test(
     normalized,
-  ) || /(انشئ|إنشئ|انشاء|إنشاء|عدّل|عدل|تعديل|تحديث|غيّر|غير|تغيير|اضف|أضف|حذف|انقل|عيّن|عين)/u.test(
+  ) || /(انشئ|إنشئ|انشاء|إنشاء|اعمل|أعمل|اعملّي|أعملّي|اعملي|أعملي|كريت|إنشئلي|عدّل|عدل|تعديل|تحديث|غيّر|غير|تغيير|اضف|أضف|حذف|انقل|اربط|ربط|عيّن|عين)/u.test(
     content,
   );
+}
+
+function isRequestedCatalogRead(content: string, tool: string): boolean {
+  if (!['get_company_info', 'get_submission_standards'].includes(tool)) {
+    return true;
+  }
+
+  return /(company|profile|contact|working hours|about us|submission standard|requirements|من نحن|الشركة|الملف|التواصل|ساعات العمل|المتطلبات|معايير|ستاندرد)/iu.test(
+    content,
+  );
+}
+
+function buildValidationToolResult(toolName: string, error: unknown): Record<string, unknown> | null {
+  if (
+    !(error instanceof ApplicationError) ||
+    error.code !== APPLICATION_ERROR_CODES.VALIDATION_ERROR ||
+    !error.details
+  ) {
+    return null;
+  }
+
+  const issues = Array.isArray(error.details.issues) ? error.details.issues : [];
+  const fields = Array.from(
+    new Set(
+      issues
+        .map((issue) =>
+          issue && typeof issue === 'object' && 'path' in issue
+            ? String((issue as { path?: unknown }).path ?? '')
+            : '',
+        )
+        .filter((field) => field.length > 0),
+    ),
+  );
+  if (fields.length === 0) {
+    return null;
+  }
+
+  return {
+    code: 'ASSISTANT_TOOL_VALIDATION_FAILED',
+    tool: toolName,
+    fields,
+    instruction:
+      'Ask the user for the missing or invalid fields in the user language. Do not expose this validation payload or claim that the write was completed.',
+  };
 }
 
 function buildExplicitMultiActionPlan(content: string): AssistantPlanAction[] | null {

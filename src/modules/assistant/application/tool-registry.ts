@@ -260,6 +260,7 @@ const createDoctorParameters: AssistantToolParameters = {
         gender: { type: 'string', enum: ['M', 'F'] },
         specialty: { type: 'string' },
         clinicId: { type: 'string', description: 'Canonical clinic ID' },
+        clinicName: { type: 'string', description: 'Clinic name in Arabic or English' },
         email: { type: 'string' },
         phone: { type: 'string' },
         joinedDate: { type: 'string', description: 'YYYY-MM-DD' },

@@ -152,6 +152,36 @@ describe('GroqAssistantLlmProvider', () => {
     expect(body).not.toHaveProperty('tools');
   });
 
+  it('treats plain assistant content as a text reply when tools are available', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'اذكر اسم العيادة والمدينة والعنوان.' } }],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new GroqAssistantLlmProvider({
+      model: 'test-model',
+      timeoutMs: 1_000,
+      apiKey: 'test-key',
+    });
+
+    const result = await provider.completePlan({
+      userMessage: 'ما البيانات المطلوبة لإنشاء عيادة؟',
+      systemPrompt: 'You are Dental SaaS assistant.',
+      tools: buildAssistantToolRegistry().list(),
+      languageHint: 'ar',
+    });
+
+    expect(result).toEqual({
+      reply: 'اذكر اسم العيادة والمدينة والعنوان.',
+      actions: [],
+    });
+  });
+
   it('retries once without history when groq returns 400 and history is present', async () => {
     const fetchMock = vi
       .fn()

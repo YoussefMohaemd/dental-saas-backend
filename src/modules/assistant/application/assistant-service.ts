@@ -492,6 +492,9 @@ export class AssistantService {
                 languageHint,
                 toolTurns,
                 round === 1,
+                toolTurns.length === 0 && !shouldUseAssistantTools(userMessageText)
+                  ? []
+                  : undefined,
               );
               fileLog(
                 'INFO',
@@ -731,13 +734,14 @@ export class AssistantService {
     history: AssistantLlmCompletionRequest['history'],
     languageHint: 'ar' | 'en',
     toolTurns?: AssistantLlmCompletionRequest['toolTurns'],
+    tools = this.dependencies.toolRegistry.list(),
   ): Promise<AssistantLlmCompletionResult> {
     const request: AssistantLlmCompletionRequest = {
       userMessage: content,
       history,
       ...(toolTurns ? { toolTurns } : {}),
       systemPrompt: buildSystemPrompt(new Date(), this.dependencies.provider.name),
-      tools: this.dependencies.toolRegistry.list(),
+      tools,
       languageHint,
     };
 
@@ -797,9 +801,10 @@ export class AssistantService {
     languageHint: 'ar' | 'en',
     toolTurns?: AssistantLlmCompletionRequest['toolTurns'],
     enableCatalogFallback = true,
+    tools?: AssistantLlmCompletionRequest['tools'],
   ): Promise<AssistantLlmCompletionResult> {
     try {
-      return await this.completePlan(content, history, languageHint, toolTurns);
+      return await this.completePlan(content, history, languageHint, toolTurns, tools);
     } catch (error) {
       const fallbackActions = buildCatalogFallbackActions(content);
       if (
@@ -812,8 +817,28 @@ export class AssistantService {
           actions: fallbackActions,
         };
       }
+      if (isTimeoutError(error)) {
+        if (tools?.length === 0) {
+          return {
+            reply: buildConversationalFallbackReply(content, languageHint),
+            actions: [],
+          };
+        }
+        try {
+          return await this.completePlan(content, history, languageHint, toolTurns, []);
+        } catch (retryError) {
+          if (isTimeoutError(retryError)) {
+            return {
+              reply: buildConversationalFallbackReply(content, languageHint),
+              actions: [],
+            };
+          }
+          throw retryError;
+        }
+      }
       throw error;
     }
+
   }
 
   private async completePlanWithoutHistory(
@@ -1126,6 +1151,45 @@ function buildReadOnlyFallbackText(actions: AssistantPlanAction[]): string {
   return `Planned ${actions.length} action(s): ${actions.map((action) => action.tool).join(', ')}.`;
 }
 
+export function shouldUseAssistantTools(content: string): boolean {
+  const normalized = normalizeArabic(content).toLowerCase();
+  const asksForRequiredFields =
+    /(what|which|tell me|do you need|needed|required).*(data|information|fields|details).*(create|make|new)|what.*need.*(create|make|new)/u.test(
+      normalized,
+    ) ||
+    /(ايه|ما هي|ماذا).*(البيانات|المعلومات|الحقول|المطلوب).*(اعمل|انشئ|انشاء|إنشاء|جديد|جديدة)|محتاج.*(بيانات|معلومات|حقول)/u.test(
+      normalized,
+    );
+
+  return !asksForRequiredFields;
+}
+
+export function buildConversationalFallbackReply(
+  content: string,
+  languageHint: 'ar' | 'en',
+): string {
+  const normalized = normalizeArabic(content).toLowerCase();
+  const asksAboutClinic = /(clinic|كلين|عياد)/u.test(normalized);
+  const asksAboutDoctor = /(doctor|دكتور|طبيب)/u.test(normalized);
+
+  if (languageHint === 'ar' && asksAboutClinic) {
+    return 'لإنشاء عيادة، أحتاج إلى: اسم العيادة، العنوان، المدينة، رقم الهاتف، البريد الإلكتروني، واسم مدير الحساب.';
+  }
+  if (languageHint === 'ar' && asksAboutDoctor) {
+    return 'لإنشاء دكتور، أحتاج إلى: الاسم، التخصص، رقم الهاتف، البريد الإلكتروني، وتاريخ الانضمام، مع تحديد العيادة إذا كان مطلوبًا ربطه بها.';
+  }
+  if (languageHint === 'ar') {
+    return 'تعذر الوصول إلى المساعد مؤقتًا. حاول إرسال رسالتك مرة أخرى بعد لحظات.';
+  }
+  if (asksAboutClinic) {
+    return 'To create a clinic, I need the clinic name, address, city, phone, email, and account manager.';
+  }
+  if (asksAboutDoctor) {
+    return 'To create a doctor, I need the name, specialty, phone, email, joined date, and the clinic if the doctor should be linked to one.';
+  }
+  return 'The assistant is temporarily unavailable. Please try sending your message again in a moment.';
+}
+
 function buildCatalogFallbackActions(content: string): AssistantPlanAction[] {
   const normalized = normalizeArabic(content);
   const isOperationalWritePrompt =
@@ -1231,6 +1295,10 @@ export function buildSystemPrompt(now: Date, provider: AssistantLlmProvider['nam
     'Never claim a write already happened. Write actions are drafts and require explicit confirmation.',
     'Never execute delete/remove/drop/truncate operations.',
     'Preserve user names and free text exactly as provided.',
+    'Translate Arabic field values into English backend values when constructing tool arguments. Preserve every supplied digit, phone number, email, address, and city; normalize only speech-format separators and never invent or omit a value.',
+    'Translate number words and spoken variants by context before sending enum, identifier, or search values to tools; do not rely on a fixed vocabulary in the application.',
+    'Merge a reply to a clarification with the original request and conversation history. Do not start a new unrelated action when the user supplies one of the requested missing fields.',
+    'If a tool validation result contains ASSISTANT_TOOL_VALIDATION_FAILED, ask the user naturally for the listed fields in their language. Never expose the validation code, field keys, schema wording, or raw error.',
     'Never invent ids, prices, orders, patients, doctors, clinics, or services.',
     'Order creation is not supported: there is no create_order tool. If the user asks to create/add a new order (e.g. "create order", "اعمل أوردر", "اضافة طلب"), reply clearly that order creation is unavailable and offer to search an existing order or update one instead, and return empty actions.',
     'For workflow changes, use update_order with payload.status set to exactly one allowed status. Do not send workflow, workflowStatus, or service fields unless the user explicitly asked to change them.',

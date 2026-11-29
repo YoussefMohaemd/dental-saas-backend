@@ -305,7 +305,18 @@ function parseCompletion(raw: unknown): AssistantLlmCompletionResult {
     });
   }
 
-  const completionPayload = parseJsonObject(content);
+  let completionPayload: Record<string, unknown>;
+  try {
+    completionPayload = parseJsonObject(content);
+  } catch (error) {
+    if (error instanceof ApplicationError && error.message === 'Assistant model output is not valid JSON object') {
+      return {
+        reply: content.trim(),
+        actions: [],
+      };
+    }
+    throw error;
+  }
   const completion = jsonCompletionSchema.safeParse(completionPayload);
   if (!completion.success) {
     throw new ApplicationError({

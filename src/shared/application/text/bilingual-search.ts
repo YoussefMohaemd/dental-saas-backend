@@ -69,6 +69,7 @@ export function matchesBilingualEntityName(query: string, candidate: string): bo
   if (!normalizedQuery || !normalizedCandidate) {
     return false;
   }
+
   if (normalizedQuery === normalizedCandidate) {
     return true;
   }
@@ -104,7 +105,7 @@ function buildArabicTransliterationPattern(normalized: string, anchored = false)
   let hasToken = false;
   for (const character of normalized) {
     if (character === ' ') {
-      pattern += '\\s+';
+      pattern += `${EPENTHETIC_VOWELS}?\\s+`;
       hasToken = false;
       continue;
     }
@@ -118,7 +119,7 @@ function buildArabicTransliterationPattern(normalized: string, anchored = false)
       hasToken = true;
     }
   }
-  return `${pattern}${anchored ? '$' : ''}`;
+  return `${pattern}${hasToken ? `${EPENTHETIC_VOWELS}?` : ''}${anchored ? '$' : ''}`;
 }
 
 function buildLatinTransliterationPattern(normalized: string, anchored = false): string {

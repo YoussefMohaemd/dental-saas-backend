@@ -18,6 +18,77 @@ const context = {
 } as const;
 
 describe('AssistantActionExecutor', () => {
+  it('resolves an Arabic clinic name when creating a doctor', async () => {
+    const createDoctor = vi.fn().mockResolvedValue({ id: 'doctor-1' });
+    const listClinics = vi.fn().mockResolvedValue({
+      items: [{ id: '66f100000000000000000222', name: 'Dental Care Clinic 2' }],
+      meta: { totalItems: 1, page: 1, pageSize: 100, totalPages: 1 },
+    });
+    const executor = new AssistantActionExecutor({
+      ordersService: {} as never,
+      patientService: {} as never,
+      doctorService: { createDoctor } as never,
+      clinicService: { listClinics } as never,
+      catalogRepository: {} as never,
+    });
+
+    await executor.executeConfirmedWriteAction({
+      actionId: 'a-create-doctor-arabic',
+      toolName: 'create_doctor',
+      payload: {
+        payload: {
+          name: 'Youssef',
+          specialty: 'General Dentistry',
+          clinicName: 'دينتال كير كلينيك ٢',
+          email: 'youssef@example.com',
+          phone: '01000000000',
+          joinedDate: '2026-11-28',
+        },
+      },
+      context,
+    });
+
+    expect(createDoctor).toHaveBeenCalledWith(
+      expect.objectContaining({ clinicId: '66f100000000000000000222', name: 'Youssef' }),
+      context.scope,
+    );
+  });
+
+  it('normalizes spoken separators in clinic contact fields without changing their values', async () => {
+    const createClinic = vi.fn().mockResolvedValue({ id: 'clinic-15' });
+    const executor = new AssistantActionExecutor({
+      ordersService: {} as never,
+      patientService: {} as never,
+      doctorService: {} as never,
+      clinicService: { createClinic } as never,
+      catalogRepository: {} as never,
+    });
+
+    await executor.executeConfirmedWriteAction({
+      actionId: 'a-create-clinic-spoken-fields',
+      toolName: 'create_clinic',
+      payload: {
+        payload: {
+          name: 'Dental Care 15',
+          address: 'Fifth Settlement',
+          city: 'Cairo',
+          phone: '0 2 2 5 5 5 0 0 0 0',
+          email: 'care15@ example.com',
+          accountManager: 'Mohamed',
+        },
+      },
+      context,
+    });
+
+    expect(createClinic).toHaveBeenCalledWith(
+      expect.objectContaining({
+        phone: '0225550000',
+        email: 'care15@example.com',
+      }),
+      context.scope,
+    );
+  });
+
   it('resolves an Arabic patient name for update_patient and rejects ambiguity', async () => {
     const updatePatient = vi.fn().mockResolvedValue({ id: 'patient-1' });
     const listPatients = vi.fn().mockResolvedValue({

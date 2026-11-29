@@ -90,5 +90,38 @@ describe('CloudflareAssistantLlmProvider', () => {
     };
     expect(body.parallel_tool_calls).toBe(true);
   });
+
+  it('returns plain assistant content when no tool call is returned', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          result: {
+            response: 'لإنشاء عيادة، أحتاج إلى الاسم والعنوان والمدينة ورقم الهاتف.',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const provider = new CloudflareAssistantLlmProvider({
+      accountId: 'account-1',
+      apiToken: 'token-1',
+      model: '@cf/zai-org/glm-4.7-flash',
+      timeoutMs: 1_000,
+    });
+
+    await expect(
+      provider.completePlan({
+        userMessage: 'ما البيانات المطلوبة لإنشاء عيادة؟',
+        systemPrompt: 'You are assistant.',
+        tools: [],
+        languageHint: 'ar',
+      }),
+    ).resolves.toEqual({
+      reply: 'لإنشاء عيادة، أحتاج إلى الاسم والعنوان والمدينة ورقم الهاتف.',
+      actions: [],
+    });
+  });
 });
 
